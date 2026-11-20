@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 from . import muapi
 from .audio_peaks import boost_highlights_with_audio_peaks, scan_audio_energy
 from .job_manager import log_job_message
+from .viewer_signals import apply_viewer_signals, build_viewer_hint, finalize_scores
 
 
 LLMFn = Callable[[str], str]
@@ -279,6 +280,7 @@ def call_highlight_api(
     llm_fn: LLMFn = call_muapi_llm,
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
+    viewer_hint: str = "",
 ) -> Dict:
     # Ask for ~2× the user's target so dedupe has headroom, but cap so the model
     # doesn't have to generate a huge JSON payload (which times out gpt-5-mini).
@@ -303,7 +305,7 @@ def call_highlight_api(
             density=content_info.get("density", "medium"),
             num_clips_instruction=f"Generate at least {min_clips} highlights",
         )
-    base_prompt = f"{system}\n\nTranscript:\n{transcript_text}"
+    base_prompt = f"{system}\n\nTranscript:\n{transcript_text}{viewer_hint}"
     prompt = base_prompt
     last_error = "unknown"
 
@@ -392,11 +394,17 @@ def get_highlights(
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
     media_path: Optional[str] = None,
+    viewer_signals: Optional[Dict] = None,
 ) -> Dict:
     """Main entry point — returns {highlights: [...]} sorted by score.
 
     `llm_fn` swaps the underlying LLM. Defaults to MuAPI gpt-5-mini; local
     mode passes in a local LLM-backed callable.
+
+    `viewer_signals` (see viewer_signals.fetch_viewer_signals) feeds real
+    audience evidence (replay heatmap, timestamped comments) into both the
+    LLM prompt and the final score. Every returned highlight carries a
+    `score_breakdown` explaining where its score came from.
     """
     llm_fn = llm_fn or call_muapi_llm
     duration = transcript.get("duration", 0)
@@ -416,7 +424,8 @@ def get_highlights(
             offset = float(chunk.get("_offset", 0.0))
             text = build_transcript_text(chunk)
             log_job_message(f"[highlights] chunk {i + 1}/{len(chunks)} (offset {offset:.0f}s, dur {chunk['duration']:.0f}s)", job_ctx=job_ctx)
-            result = call_highlight_api(text, content_info, chunk["duration"], num_clips=num_clips, is_chunk=True, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode)
+            hint = build_viewer_hint(viewer_signals, offset=offset, window=float(chunk["duration"]))
+            result = call_highlight_api(text, content_info, chunk["duration"], num_clips=num_clips, is_chunk=True, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint)
             for h in result.get("highlights", []):
                 h["start_time"] = round(float(h["start_time"]) + offset, 2)
                 h["end_time"] = round(float(h["end_time"]) + offset, 2)
@@ -425,10 +434,14 @@ def get_highlights(
         highlights = dedupe_highlights(clean_candidates)
     else:
         text = build_transcript_text(transcript)
-        result = call_highlight_api(text, content_info, duration, num_clips=num_clips, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode)
+        hint = build_viewer_hint(viewer_signals)
+        result = call_highlight_api(text, content_info, duration, num_clips=num_clips, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint)
         raw_candidates = result.get("highlights", [])
         clean_candidates = _filter_untrusted_highlights(raw_candidates, untrusted_spans, job_ctx=job_ctx)
         highlights = dedupe_highlights(clean_candidates)
+
+    # Freeze the LLM's own score so the breakdown can show every later boost separately.
+    highlights = [{**h, "base_score": int(h.get("score", 0))} for h in highlights]
 
     if media_path and os.path.exists(media_path):
         log_job_message("[highlights] Scanning audio peaks (screams & laughter) to boost scores...", job_ctx=job_ctx)
@@ -436,4 +449,7 @@ def get_highlights(
         if energy_series:
             highlights = boost_highlights_with_audio_peaks(highlights, energy_series, job_ctx=job_ctx)
 
-    return {"highlights": highlights}
+    if viewer_signals:
+        highlights = apply_viewer_signals(highlights, viewer_signals, job_ctx=job_ctx)
+
+    return {"highlights": finalize_scores(highlights)}

@@ -3,6 +3,7 @@ import { Download, Sparkles, CheckCircle2, Scissors, Play, Film } from 'lucide-r
 import { toast } from 'sonner';
 import type { JobResult, GeneratedShort, HistoryShort, EditableClip, EditClipResponse } from '../types';
 import { ClipEditorModal } from './ClipEditorModal';
+import ScoreBreakdownPanel from './ScoreBreakdownPanel';
 
 export interface ResultsGalleryProps {
   result: JobResult;
@@ -208,6 +209,8 @@ export const ResultsGallery: FC<ResultsGalleryProps> = ({
                     </p>
                   )}
                 </div>
+
+                <ScoreBreakdownPanel breakdown={short.score_breakdown} />
               </div>
 
               {/* Action Buttons: Tonton di Monitor + Edit Klip + Unduh */}

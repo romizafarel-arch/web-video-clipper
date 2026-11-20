@@ -21,8 +21,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
-import type { EditableClip, EditClipResponse, SubtitleCue, FramingMode, GamingLayout, SubtitleStyle } from '../types';
+import type { CutRange, EditableClip, EditClipResponse, SubtitleCue, FramingMode, GamingLayout, SubtitleStyle } from '../types';
 import { editClip } from '../lib/api';
+import { TranscriptCutEditor } from './TranscriptCutEditor';
 import { parseVTT, formatTimeDisplay } from '../lib/vtt';
 import { VisualPresetPicker } from './VisualPresetPicker';
 import { FontFamilyPicker } from './FontFamilyPicker';
@@ -60,7 +61,8 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
 
   const [cues, setCues] = useState<SubtitleCue[]>([]);
   const [loadingVtt, setLoadingVtt] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'trimmer' | 'subtitles'>('trimmer');
+  const [activeTab, setActiveTab] = useState<'trimmer' | 'subtitles' | 'transcript'>('trimmer');
+  const [cutRanges, setCutRanges] = useState<CutRange[]>([]);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -245,6 +247,13 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
       return;
     }
 
+    const hasCuts = cutRanges.length > 0;
+    const removed = cutRanges.reduce((sum, r) => sum + (r.end - r.start), 0);
+    if (hasCuts && duration - removed < 0.5) {
+      toast.error('Potongan transkrip terlalu banyak: sisa video kurang dari 0.5 detik.');
+      return;
+    }
+
     setIsRendering(true);
     setRenderError(null);
 
@@ -262,16 +271,25 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
         font_family: burnSubtitles ? fontFamily : undefined,
         burn_subtitles: burnSubtitles,
         title: title.trim() || clip.title,
-        segments: cues.map((c) => ({
-          start: Number(c.start.toFixed(3)),
-          end: Number(c.end.toFixed(3)),
-          text: c.text.trim(),
-        })),
-        subtitles: cues.map((c) => ({
-          start: Number(c.start.toFixed(3)),
-          end: Number(c.end.toFixed(3)),
-          text: c.text.trim(),
-        })),
+        // With transcript cuts the server rebuilds subtitles from word timing; cue timings
+        // from the previous render would be out of sync, so they are not sent.
+        cut_ranges: hasCuts
+          ? cutRanges.map((r) => ({ start: Number(r.start.toFixed(3)), end: Number(r.end.toFixed(3)) }))
+          : undefined,
+        segments: hasCuts
+          ? undefined
+          : cues.map((c) => ({
+              start: Number(c.start.toFixed(3)),
+              end: Number(c.end.toFixed(3)),
+              text: c.text.trim(),
+            })),
+        subtitles: hasCuts
+          ? undefined
+          : cues.map((c) => ({
+              start: Number(c.start.toFixed(3)),
+              end: Number(c.end.toFixed(3)),
+              text: c.text.trim(),
+            })),
       };
 
       const res = await editClip(payload);
@@ -477,7 +495,34 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
                 <Type className="w-4 h-4" />
                 <span>Editor Subtitle VTT ({cues.length})</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('transcript')}
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                  activeTab === 'transcript'
+                    ? 'bg-violet-600 text-white shadow-md'
+                    : 'bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Scissors className="w-4 h-4" />
+                <span>Potong via Transkrip{cutRanges.length > 0 ? ` (${cutRanges.length})` : ''}</span>
+              </button>
             </div>
+
+            {/* Tab 3: Transcript-based cutting. Kept mounted so deletions survive tab switches. */}
+            {isOpen && (
+              <div className={activeTab === 'transcript' ? 'block' : 'hidden'}>
+                <TranscriptCutEditor
+                  key={`${clip.session_folder}-${clip.clip_index}`}
+                  sessionFolder={clip.session_folder}
+                  clipIndex={clip.clip_index}
+                  startTime={startTime}
+                  endTime={endTime}
+                  onRangesChange={setCutRanges}
+                />
+              </div>
+            )}
 
             {/* Tab 1: Timeline Trimmer & Framing Settings */}
             {activeTab === 'trimmer' && (

@@ -117,6 +117,59 @@ def compute_speech_intervals(
     return merged
 
 
+def render_keep_intervals(
+    in_video_path: str,
+    out_video_path: str,
+    keep_intervals: List[Tuple[float, float]],
+    fade_seconds: float = 0.0,
+) -> bool:
+    """Concatenate only ``keep_intervals`` (seconds) of a video into ``out_video_path``.
+
+    ``fade_seconds`` > 0 adds a tiny audio fade at every join to avoid clicks.
+    Raises on FFmpeg failure; returns False when the output is empty.
+    """
+    filter_parts = []
+    v_labels = []
+    a_labels = []
+
+    for idx, (st, et) in enumerate(keep_intervals):
+        v_tag = f"v{idx}"
+        a_tag = f"a{idx}"
+        dur = et - st
+        fade = ""
+        if fade_seconds > 0 and dur > fade_seconds * 4:
+            fade = (
+                f",afade=t=in:st=0:d={fade_seconds:.3f}"
+                f",afade=t=out:st={dur - fade_seconds:.3f}:d={fade_seconds:.3f}"
+            )
+        filter_parts.append(
+            f"[0:v]trim=start={st:.3f}:end={et:.3f},setpts=PTS-STARTPTS[{v_tag}]"
+        )
+        filter_parts.append(
+            f"[0:a]atrim=start={st:.3f}:end={et:.3f},asetpts=PTS-STARTPTS{fade}[{a_tag}]"
+        )
+        v_labels.append(f"[{v_tag}]")
+        a_labels.append(f"[{a_tag}]")
+
+    num_segs = len(keep_intervals)
+    concat_inputs = "".join(v_labels[i] + a_labels[i] for i in range(num_segs))
+    filter_parts.append(f"{concat_inputs}concat=n={num_segs}:v=1:a=1[vcat][acat]")
+
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-i", in_video_path,
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vcat]",
+        "-map", "[acat]",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "19",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        out_video_path,
+    ]
+    subprocess.run(cmd, capture_output=True, check=True)
+    return os.path.exists(out_video_path) and os.path.getsize(out_video_path) > 1024
+
+
 def trim_silence_from_video(
     in_video_path: str,
     out_video_path: str,
@@ -161,44 +214,9 @@ def trim_silence_from_video(
         job_ctx=job_ctx,
     )
 
-    # Build FFmpeg trim + concat filter graph
-    filter_parts = []
-    v_labels = []
-    a_labels = []
-
-    for idx, (st, et) in enumerate(speech_intervals):
-        v_tag = f"v{idx}"
-        a_tag = f"a{idx}"
-        filter_parts.append(
-            f"[0:v]trim=start={st:.3f}:end={et:.3f},setpts=PTS-STARTPTS[{v_tag}]"
-        )
-        filter_parts.append(
-            f"[0:a]atrim=start={st:.3f}:end={et:.3f},asetpts=PTS-STARTPTS[{a_tag}]"
-        )
-        v_labels.append(f"[{v_tag}]")
-        a_labels.append(f"[{a_tag}]")
-
-    num_segs = len(speech_intervals)
-    concat_inputs = "".join(v_labels[i] + a_labels[i] for i in range(num_segs))
-    filter_parts.append(f"{concat_inputs}concat=n={num_segs}:v=1:a=1[vcat][acat]")
-
-    filter_complex = ";".join(filter_parts)
-
-    cmd = [
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-i", in_video_path,
-        "-filter_complex", filter_complex,
-        "-map", "[vcat]",
-        "-map", "[acat]",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "19",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
-        out_video_path,
-    ]
-
     try:
-        subprocess.run(cmd, capture_output=True, check=True)
-        if os.path.exists(out_video_path) and os.path.getsize(out_video_path) > 1024:
+        ok = render_keep_intervals(in_video_path, out_video_path, speech_intervals)
+        if ok:
             new_dur = _probe_duration(out_video_path)
             log_job_message(
                 f"[silence] Sukses memadatkan video: durasi {total_dur:.2f}s -> {new_dur:.2f}s.",

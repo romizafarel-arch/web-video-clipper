@@ -2654,8 +2654,13 @@ def crop_clip_local(
     gaming_layout: Optional[str] = None,
     enable_sfx: bool = True,
     remove_silence: bool = False,
+    cut_ranges: Optional[List[Tuple[float, float]]] = None,
 ) -> str:
-    """Cut + reframe one highlight + burn subtitles, returning local mp4 path."""
+    """Cut + reframe one highlight + burn subtitles, returning local mp4 path.
+
+    ``cut_ranges`` are absolute source-time spans to delete from inside the clip
+    (transcript-based editing); subtitles are re-timed to match the shorter clip.
+    """
     t_start = time.perf_counter()
     cut_path = out_path + ".cut.mp4"
     ass_path = out_path + ".ass"
@@ -2676,6 +2681,20 @@ def crop_clip_local(
         t_cut_start = time.perf_counter()
         _cut_subclip(source_path, start_time, end_time, cut_path, job_ctx=job_ctx)
         t_cut = time.perf_counter() - t_cut_start
+
+        if cut_ranges and os.path.exists(cut_path):
+            from ..transcript_edit import apply_cuts_to_clip, retime_segments, retime_spans
+
+            kept_dur = apply_cuts_to_clip(cut_path, start_time, end_time, cut_ranges)
+            if segments:
+                segments = retime_segments(segments, cut_ranges)
+            if untrusted_spans:
+                untrusted_spans = retime_spans(untrusted_spans, cut_ranges)
+            end_time = start_time + kept_dur
+            log_job_message(
+                f"[clip/local] transcript cut: {len(cut_ranges)} range(s), clip now {kept_dur:.2f}s",
+                job_ctx=job_ctx,
+            )
 
         if remove_silence and os.path.exists(cut_path):
             from ..silence_cutter import trim_silence_from_video

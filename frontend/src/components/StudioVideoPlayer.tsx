@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { GeneratedShort, HistoryShort, SubtitleStyle, FramingMode } from '../types';
 import { LiveSubtitleOverlay } from './LiveSubtitleOverlay';
+import ScoreBreakdownPanel from './ScoreBreakdownPanel';
 import { VisualPresetPicker } from './VisualPresetPicker';
 import { FontFamilyPicker } from './FontFamilyPicker';
 import { getTextPreset, normalizePresetId } from '../lib/textPresets';
@@ -670,6 +671,10 @@ export const StudioVideoPlayer: FC<StudioVideoPlayerProps> = ({
               )}
             </div>
           </div>
+        )}
+
+        {hasRealVideo && clip?.score_breakdown && (
+          <ScoreBreakdownPanel key={clip.filename} breakdown={clip.score_breakdown} defaultOpen />
         )}
       </div>
     </div>

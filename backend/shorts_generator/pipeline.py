@@ -6,7 +6,7 @@ Two modes:
   * mode="local"            — yt-dlp + faster-whisper + OpenAI or Gemini + ffmpeg/opencv.
                               Self-hosted, LLM_PROVIDER selects OpenAI or Gemini.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .clipper import crop_highlights
 from .downloader import download_youtube
@@ -73,6 +73,57 @@ def cleanup_source_video(
     return deleted_files
 
 
+def _load_viewer_signals(
+    url: str,
+    cookies_path: Optional[str] = None,
+    job_ctx: Optional[Any] = None,
+) -> Optional[Dict]:
+    """Best-effort fetch of audience evidence; never fails the job."""
+    from .config import ENABLE_VIEWER_SIGNALS
+    from .viewer_signals import fetch_viewer_signals
+
+    if not ENABLE_VIEWER_SIGNALS:
+        return None
+    try:
+        return fetch_viewer_signals(url, cookies_path=cookies_path, job_ctx=job_ctx)
+    except Exception as e:  # noqa: BLE001
+        log_job_message(f"[signals] skipped: {e}", job_ctx=job_ctx)
+        return None
+
+
+VIEWER_SIGNALS_WAIT_SECONDS = 120.0
+
+
+def _start_viewer_signals(
+    url: str,
+    cookies_path: Optional[str] = None,
+    job_ctx: Optional[Any] = None,
+) -> Callable[[], Optional[Dict]]:
+    """Fetch audience evidence in a background thread (comment scraping can take ~40s).
+
+    Returns a function that waits for the result (bounded) when highlights need it,
+    so the fetch overlaps with download/transcription instead of adding to it.
+    """
+    import threading
+
+    holder: Dict[str, Optional[Dict]] = {"value": None}
+
+    def _work() -> None:
+        holder["value"] = _load_viewer_signals(url, cookies_path=cookies_path, job_ctx=job_ctx)
+
+    worker = threading.Thread(target=_work, name="viewer-signals", daemon=True)
+    worker.start()
+
+    def _get() -> Optional[Dict]:
+        worker.join(timeout=VIEWER_SIGNALS_WAIT_SECONDS)
+        if worker.is_alive():
+            log_job_message("[signals] still fetching after timeout; ranking without audience data", job_ctx=job_ctx)
+            return None
+        return holder["value"]
+
+    return _get
+
+
 def _run_local(
     youtube_url: str,
     num_clips: int,
@@ -112,6 +163,8 @@ def _run_local(
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
         job_ctx.check_cancellation_or_timeout()
 
+    get_viewer_signals = _start_viewer_signals(youtube_url, cookies_path=cookies_path, job_ctx=job_ctx)
+
     source_path = download_youtube_local(
         youtube_url,
         fmt=download_format,
@@ -146,6 +199,7 @@ def _run_local(
         job_ctx.check_cancellation_or_timeout()
 
     llm_fn = create_llm_callable(config=cfg_dict, job_ctx=job_ctx)
+    viewer_signals = get_viewer_signals()
     highlights_result = get_highlights(
         transcript,
         num_clips=num_clips,
@@ -153,6 +207,7 @@ def _run_local(
         job_ctx=job_ctx,
         framing_mode=framing_mode,
         media_path=source_path,
+        viewer_signals=viewer_signals,
     )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
@@ -236,6 +291,7 @@ def _run_api(
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
         job_ctx.check_cancellation_or_timeout()
 
+    get_viewer_signals = _start_viewer_signals(youtube_url, job_ctx=job_ctx)
     source_url = download_youtube(youtube_url, fmt=download_format)
 
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
@@ -250,7 +306,14 @@ def _run_api(
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
         job_ctx.check_cancellation_or_timeout()
 
-    highlights_result = get_highlights(transcript, num_clips=num_clips, llm_fn=call_muapi_llm, job_ctx=job_ctx)
+    viewer_signals = get_viewer_signals()
+    highlights_result = get_highlights(
+        transcript,
+        num_clips=num_clips,
+        llm_fn=call_muapi_llm,
+        job_ctx=job_ctx,
+        viewer_signals=viewer_signals,
+    )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator returned zero clips.")
