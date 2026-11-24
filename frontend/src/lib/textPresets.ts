@@ -21,7 +21,7 @@ export interface TextPresetDefinition {
   creator: string;
   tagline: string;
   description: string;
-  category: 'viral' | 'podcast' | 'aesthetic' | 'gaming' | 'bold';
+  category: 'motion' | 'viral' | 'podcast' | 'aesthetic' | 'gaming' | 'bold';
   sampleWords: [string, string];
   fontClass: string;
   fontName: string;
@@ -728,6 +728,144 @@ export const TEXT_PRESETS: TextPresetDefinition[] = [
       spacing: 1,
       borderStyle: 1,
       uppercase: true,
+    },
+  },
+
+  // --- Motion presets: rendered by backend motion_subtitles.py (per-word animation).
+  // assConfig below only describes the base look for legacy consumers.
+
+  // 27. Pop Highlight
+  {
+    id: 'pop_highlight',
+    name: 'Pop Highlight',
+    creator: 'Motion',
+    tagline: 'Kata aktif pop kuning',
+    description: 'Setiap kata yang diucapkan muncul membesar (pop) berwarna kuning, kata lain tetap putih dan tidak bergeser.',
+    category: 'motion',
+    sampleWords: ['INI', 'RAHASIA'],
+    fontClass: 'font-montserrat-black uppercase',
+    fontName: 'Montserrat Black',
+    assConfig: {
+      fontName: 'Montserrat Black',
+      bold: false,
+      italic: false,
+      primaryColour: '&H00FFFFFF',
+      secondaryColour: '&H0000E6FF',
+      outlineColour: '&H00000000',
+      backColour: '&H60000000',
+      outline: 6,
+      shadow: 3,
+      spacing: 0,
+      borderStyle: 1,
+      uppercase: true,
+    },
+  },
+
+  // 28. Neon Pulse
+  {
+    id: 'neon_pulse',
+    name: 'Neon Pulse',
+    creator: 'Motion',
+    tagline: 'Halo cyan, kata aktif magenta',
+    description: 'Teks putih tegas di atas halo neon cyan yang blur; kata yang diucapkan berdenyut dengan halo magenta.',
+    category: 'motion',
+    sampleWords: ['NEON', 'PULSE'],
+    fontClass: 'font-poppins font-bold uppercase',
+    fontName: 'Poppins',
+    assConfig: {
+      fontName: 'Poppins',
+      bold: true,
+      italic: false,
+      primaryColour: '&H00FFFFFF',
+      secondaryColour: '&H00D62BFF',
+      outlineColour: '&H00FFE500',
+      backColour: '&H60000000',
+      outline: 2.2,
+      shadow: 0,
+      spacing: 1,
+      borderStyle: 1,
+      uppercase: true,
+    },
+  },
+
+  // 29. Block 3D
+  {
+    id: 'block_3d',
+    name: 'Block 3D',
+    creator: 'Motion',
+    tagline: 'Bayangan pink pejal + miring',
+    description: 'Huruf blok tebal dengan bayangan pink pejal ala 3D; kata aktif membesar, miring, dan berubah kuning.',
+    category: 'motion',
+    sampleWords: ['GAS', 'TERUS'],
+    fontClass: 'font-anton uppercase',
+    fontName: 'Anton',
+    assConfig: {
+      fontName: 'Anton',
+      bold: false,
+      italic: false,
+      primaryColour: '&H00FFFFFF',
+      secondaryColour: '&H0000D4FF',
+      outlineColour: '&H00111111',
+      backColour: '&H006B2DFF',
+      outline: 4,
+      shadow: 10,
+      spacing: 1,
+      borderStyle: 1,
+      uppercase: true,
+    },
+  },
+
+  // 30. Big Word
+  {
+    id: 'big_word',
+    name: 'Big Word',
+    creator: 'Motion',
+    tagline: 'Satu kata raksasa di tengah',
+    description: 'Satu kata besar per ketukan, menghentak masuk di tengah layar dengan warna yang berganti tiap kata.',
+    category: 'motion',
+    sampleWords: ['BOOM', 'WOW'],
+    fontClass: 'font-bangers uppercase',
+    fontName: 'Bangers',
+    assConfig: {
+      fontName: 'Bangers',
+      bold: false,
+      italic: false,
+      primaryColour: '&H0000E6FF',
+      secondaryColour: '&H00FFFFFF',
+      outlineColour: '&H00000000',
+      backColour: '&H30000000',
+      outline: 8,
+      shadow: 6,
+      spacing: 2,
+      borderStyle: 1,
+      uppercase: true,
+    },
+  },
+
+  // 31. Editorial Mix
+  {
+    id: 'editorial_mix',
+    name: 'Editorial Mix',
+    creator: 'Motion',
+    tagline: 'Kata muncul satu-satu + serif emas',
+    description: 'Kata huruf kecil naik satu per satu; kata kunci tampil besar dalam serif Cinzel emas, gaya editorial majalah.',
+    category: 'motion',
+    sampleWords: ['ini', 'RAHASIA'],
+    fontClass: 'font-poppins font-bold',
+    fontName: 'Poppins',
+    assConfig: {
+      fontName: 'Poppins',
+      bold: true,
+      italic: false,
+      primaryColour: '&H00FFFFFF',
+      secondaryColour: '&H008AD3F2',
+      outlineColour: '&H00000000',
+      backColour: '&H50000000',
+      outline: 2,
+      shadow: 3,
+      spacing: 0,
+      borderStyle: 1,
+      uppercase: false,
     },
   },
 ];

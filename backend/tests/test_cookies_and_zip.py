@@ -13,7 +13,9 @@ backend_dir = Path(__file__).resolve().parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
+import web_app
 from web_app import app, OUTPUT_DIR
+from shorts_generator.job_manager import job_manager
 from shorts_generator.local.downloader import download_youtube_local
 
 
@@ -32,6 +34,10 @@ class TestCookiesAndZipFeatures(unittest.TestCase):
         (self.session_dir / "source_raw.mp4").write_bytes(b"raw master video")
 
     def tearDown(self):
+        # Generate tests leave queued jobs behind, which would 409 later tests.
+        with job_manager._admission_lock:
+            job_manager._jobs.clear()
+        web_app.jobs.clear()
         if self.session_dir.exists():
             shutil.rmtree(self.session_dir, ignore_errors=True)
 
@@ -127,6 +133,14 @@ class TestCookiesAndZipFeatures(unittest.TestCase):
         opts = mock_ydl_cls.call_args[0][0]
         self.assertIn("cookiefile", opts)
         self.assertEqual(opts["cookiefile"], str(cookie_file))
+
+    def test_format_for_allows_high_res_without_mp4_lock(self):
+        from shorts_generator.local.downloader import _format_for
+        sel_1080 = _format_for("1080")
+        sel_4k = _format_for("2160")
+        self.assertIn("height<=1080", sel_1080)
+        self.assertIn("height<=2160", sel_4k)
+        self.assertNotIn("bestvideo[height<=1080][ext=mp4]", sel_1080)
 
 
 if __name__ == "__main__":

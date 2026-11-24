@@ -32,6 +32,7 @@ from .gaming_presets import (
     get_gaming_layout,
     resolve_gaming_crop_boxes,
 )
+from .motion_subtitles import build_motion_ass, is_motion_style
 
 FONTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "assets", "fonts"))
 
@@ -470,6 +471,24 @@ def create_ass_subtitle_file(
     else:
         margin_v = int(height * 0.16)
 
+    if is_motion_style(style_norm):
+        # Animated per-word presets (motion_subtitles.py) build the whole document.
+        content = build_motion_ass(
+            cues,
+            style_norm,
+            width=width,
+            height=height,
+            margin_v=margin_v,
+            font_family=font_family,
+            allow_center=framing_norm not in ("gaming", "dual", "split"),
+            fonts_dir=FONTS_DIR,
+        )
+        if not content:
+            return False
+        with open(out_ass_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return True
+
     # Configure style parameters based on creator text preset or legacy style
     if style_norm in ("hormozi", "tiktok_punch", "karaoke_bounce", "hormozi_emerald"):
         font_name = "Montserrat"
@@ -863,9 +882,9 @@ def _cut_subclip(
         "-ss", f"{start:.3f}",
         "-t", f"{dur:.3f}",
         "-i", source_path,
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "15",
         "-threads", "0",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:a", "aac", "-b:a", "192k",
         "-avoid_negative_ts", "make_zero",
         out_path,
     ]
@@ -877,9 +896,9 @@ def _cut_subclip(
             "-i", source_path,
             "-ss", f"{start:.3f}",
             "-t", f"{dur:.3f}",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "15",
             "-threads", "0",
-            "-c:a", "aac", "-b:a", "128k",
+            "-c:a", "aac", "-b:a", "192k",
             "-avoid_negative_ts", "make_zero",
             out_path,
         ]
@@ -1903,9 +1922,9 @@ def _reframe_gaming_stack(
         "-i", in_path,
         "-filter_complex", filter_complex,
         "-map", "[v_out]", "-map", "0:a:0?",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
         "-threads", "0",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         "-shortest",
         out_path,
@@ -1920,18 +1939,108 @@ def _reframe_gaming_stack(
     return out_path
 
 
+def _reframe_dual_split_dynamic(
+    in_path: str,
+    out_path: str,
+    ass_path: Optional[str] = None,
+    job_ctx: Optional[Any] = None,
+) -> str:
+    """Track left/right speakers independently while rendering stacked panels."""
+    try:
+        import cv2  # type: ignore
+    except ImportError as e:
+        raise RuntimeError("OpenCV diperlukan untuk mode dual split.") from e
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", in_path], capture_output=True, text=True, check=True)
+    vals = probe.stdout.strip().split(",")
+    src_w, src_h = int(vals[0]), int(vals[1])
+    fps = 30.0
+    if len(vals) > 2 and "/" in vals[2]:
+        n, d = vals[2].split("/", 1)
+        fps = float(n) / max(1.0, float(d))
+    panel_h = max(2, min(src_h, int(src_h * 0.75)))
+    panel_h -= panel_h % 2
+    panel_w = max(2, min(src_w, int(round(panel_h * 1080.0 / 960.0))))
+    panel_w -= panel_w % 2
+    PANEL_HEIGHT = 960
+    top = PodcastFramingTracker(src_w, src_h, panel_w, panel_h, fps=fps, framing_mode="single")
+    bottom = PodcastFramingTracker(src_w, src_h, panel_w, panel_h, fps=fps, framing_mode="single")
+    # Synthetic/gameplay dual sources may contain no detectable faces; retain the
+    # established left/right composition instead of collapsing both panels to center.
+    for tracker, fallback_x in ((top, int(src_w * 0.30)), (bottom, int(src_w * 0.70))):
+        x0 = max(0, min(src_w - panel_w, fallback_x - panel_w // 2))
+        tracker.current_center = (x0 + panel_w // 2, src_h // 2)
+        tracker.target_center = tracker.current_center
+        tracker.last_valid_face_center = tracker.current_center
+    cap = cv2.VideoCapture(in_path)
+    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    trajectories: Tuple[List[Tuple[float, int, int, bool]], List[Tuple[float, int, int, bool]]] = ([], [])
+    detect_interval = max(6, int(round(fps * 0.25)))
+    prev_gray = None
+    frame_idx = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            now = frame_idx / fps
+            cut = False
+            if frame_idx % detect_interval == 0:
+                gray_full = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                gray = cv2.resize(gray_full, (0, 0), fx=0.5, fy=0.5)
+                if prev_gray is not None and float(cv2.mean(cv2.absdiff(gray, prev_gray))[0]) > 35.0:
+                    cut = True
+                prev_gray = gray
+                faces = _detect_faces_with_yunet(frame, src_w, src_h)
+                if not faces and not cascade.empty():
+                    found = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(30, 30))
+                    faces = [(int(x * 2), int(y * 2), int(w * 2), int(h * 2)) for x, y, w, h in found]
+                left = [f for f in faces if f[0] + f[2] / 2 < src_w * 0.52]
+                right = [f for f in faces if f[0] + f[2] / 2 >= src_w * 0.48]
+                top.update_faces(left, is_scene_cut=cut, current_time=now, frame_gray=gray_full)
+                bottom.update_faces(right, is_scene_cut=cut, current_time=now, frame_gray=gray_full)
+            tx, ty, _, _ = top.step(is_scene_cut=cut)
+            bx, by, _, _ = bottom.step(is_scene_cut=cut)
+            cut = cut or top.last_switch_was_cut or bottom.last_switch_was_cut
+            trajectories[0].append((now, tx, ty, cut))
+            trajectories[1].append((now, bx, by, cut))
+            frame_idx += 1
+    finally:
+        cap.release()
+    top_x, top_y = _build_ffmpeg_crop_expression(trajectories[0], src_w, src_h, panel_w, panel_h)
+    bot_x, bot_y = _build_ffmpeg_crop_expression(trajectories[1], src_w, src_h, panel_w, panel_h)
+    filters = [
+        "[0:v]split=2[raw_top][raw_bot]",
+        f"[raw_top]crop={panel_w}:{panel_h}:x='{top_x}':y='{top_y}',scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_top]",
+        f"[raw_bot]crop={panel_w}:{panel_h}:x='{bot_x}':y='{bot_y}',scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
+        "[v_top][v_bot]vstack=inputs=2[v_stacked]",
+    ]
+    if ass_path and os.path.exists(ass_path):
+        escaped = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:")
+        filters.append(f"[v_stacked]ass=filename='{escaped}'[v_out]")
+    else:
+        filters.append("[v_stacked]null[v_out]")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", in_path, "-filter_complex", ";".join(filters), "-map", "[v_out]", "-map", "0:a:0?", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out_path]
+    _run_ffmpeg_cmd(cmd, job_ctx=job_ctx)
+    return out_path
+
+
 def _reframe_dual_split(
     in_path: str,
     out_path: str,
     ass_path: Optional[str] = None,
     job_ctx: Optional[Any] = None,
 ) -> str:
-    """Render dual-speaker / split-screen vertical short (1080x1920).
-    Scene with 2 people or 2 sections:
-    - Top panel (1080x960): Centered on Person 1 (Host / Left speaker)
-    - Bottom panel (1080x960): Centered on Person 2 (Guest / Right speaker)
-    Stacked vertically with zero distortion and burned-in subtitles.
-    """
+    """Track left/right speakers independently while rendering stacked panels."""
+    return _reframe_dual_split_dynamic(in_path, out_path, ass_path=ass_path, job_ctx=job_ctx)
+
+
+def _reframe_dual_split_legacy(
+    in_path: str,
+    out_path: str,
+    ass_path: Optional[str] = None,
+    job_ctx: Optional[Any] = None,
+) -> str:
+    """Legacy static dual-speaker / split-screen renderer."""
     src_w, src_h = 1920, 1080
     try:
         cmd_probe = [
@@ -2039,8 +2148,8 @@ def _reframe_dual_split(
     PANEL_HEIGHT = 960
     filters = [
         "[0:v]split=2[raw_top][raw_bot]",
-        f"[raw_top]crop={tw}:{th}:{tx}:{ty},scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_top]",
-        f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
+        f"[raw_top]crop={tw}:{th}:{tx}:{ty},scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_top]",
+        f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{PANEL_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{PANEL_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
         "[v_top][v_bot]vstack=inputs=2[v_stacked]",
     ]
 
@@ -2061,9 +2170,9 @@ def _reframe_dual_split(
         "-i", in_path,
         "-filter_complex", filter_complex,
         "-map", "[v_out]", "-map", "0:a:0?",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
         "-threads", "0",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         "-shortest",
         out_path,
@@ -2457,9 +2566,9 @@ def _reframe_vertical(
         "ffmpeg", "-y", "-loglevel", "error",
         "-i", in_path,
         "-vf", ",".join(vf_filters),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
         "-threads", "0",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         out_path,
     ]
@@ -2489,9 +2598,9 @@ def _reframe_vertical(
             "ffmpeg", "-y", "-loglevel", "error",
             "-i", in_path,
             "-vf", ",".join(fb1_filters),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
             "-threads", "0",
-            "-c:a", "aac", "-b:a", "128k",
+            "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart",
             out_path,
         ]

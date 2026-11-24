@@ -184,6 +184,15 @@ export function getDefaultFontForPreset(presetId: TextPresetId): string {
       return 'Oswald';
     case 'matrix_hacker':
       return 'Space Mono';
+    case 'pop_highlight':
+      return 'Montserrat Black';
+    case 'neon_pulse':
+    case 'editorial_mix':
+      return 'Poppins';
+    case 'block_3d':
+      return 'Anton';
+    case 'big_word':
+      return 'Bangers';
     default:
       return 'Montserrat Black';
   }

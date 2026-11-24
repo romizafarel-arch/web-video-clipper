@@ -404,6 +404,7 @@ export const StudioVideoPlayer: FC<StudioVideoPlayerProps> = ({
               customColor={subtitleColor}
               aspectRatio={aspectRatio}
               framingMode={clip?.framing_mode || 'podcast'}
+              gamingLayout={clip?.gaming_layout}
             />
           )}
         </div>

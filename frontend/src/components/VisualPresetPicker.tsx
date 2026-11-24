@@ -10,12 +10,15 @@ export interface VisualPresetPickerProps {
   className?: string;
   compact?: boolean;
   hideHeader?: boolean;
+  /** At `lg` and up, wrap presets into a grid instead of a one-row carousel. */
+  gridOnDesktop?: boolean;
 }
 
-type CategoryFilter = 'all' | 'viral' | 'podcast' | 'aesthetic' | 'gaming' | 'bold';
+type CategoryFilter = 'all' | TextPresetDefinition['category'];
 
 const CATEGORIES: { id: CategoryFilter; label: string }[] = [
-  { id: 'all', label: 'Semua (26)' },
+  { id: 'all', label: `Semua (${TEXT_PRESETS.length})` },
+  { id: 'motion', label: '🎬 Motion (Baru)' },
   { id: 'viral', label: '🔥 Viral Shorts' },
   { id: 'podcast', label: '🎙️ Podcast & Vox' },
   { id: 'aesthetic', label: '✨ Aesthetic' },
@@ -303,6 +306,63 @@ function renderPresetThumbnail(preset: TextPresetDefinition) {
         </div>
       );
 
+    case 'pop_highlight':
+      return (
+        <div className="relative z-10 flex items-center gap-1.5 leading-none">
+          <span className="font-montserrat-black uppercase text-white stroke-hormozi text-xs sm:text-sm">
+            {preset.sampleWords[0]}
+          </span>
+          <span className="font-montserrat-black uppercase text-[#FFE600] stroke-hormozi text-sm sm:text-base motion-thumb-pop">
+            {preset.sampleWords[1]}
+          </span>
+        </div>
+      );
+
+    case 'neon_pulse':
+      return (
+        <div className="relative z-10 flex items-center gap-1.5 leading-none">
+          <span className="font-poppins font-bold uppercase text-white text-xs sm:text-sm motion-neon-cyan">
+            {preset.sampleWords[0]}
+          </span>
+          <span className="font-poppins font-bold uppercase text-white text-xs sm:text-sm motion-neon-magenta motion-thumb-pop">
+            {preset.sampleWords[1]}
+          </span>
+        </div>
+      );
+
+    case 'block_3d':
+      return (
+        <div className="relative z-10 flex items-center gap-1.5 leading-none">
+          <span className="font-anton uppercase text-white text-sm sm:text-base motion-block-3d">
+            {preset.sampleWords[0]}
+          </span>
+          <span className="font-anton uppercase text-[#FFD400] text-base sm:text-lg motion-block-3d -rotate-[4deg] inline-block">
+            {preset.sampleWords[1]}
+          </span>
+        </div>
+      );
+
+    case 'big_word':
+      return (
+        <div className="relative z-10 -rotate-3 leading-none">
+          <span className="font-bangers uppercase tracking-wider text-[#FFE600] stroke-mrbeast text-xl sm:text-2xl inline-block motion-thumb-slam">
+            {preset.sampleWords[0]}
+          </span>
+        </div>
+      );
+
+    case 'editorial_mix':
+      return (
+        <div className="relative z-10 flex items-end gap-1 leading-none">
+          <span className="font-poppins font-bold text-white text-[11px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+            {preset.sampleWords[0]}
+          </span>
+          <span className="font-cinzel font-bold uppercase text-[#F2D38A] text-sm sm:text-base drop-shadow-[0_2px_3px_rgba(0,0,0,0.9)]">
+            {preset.sampleWords[1]}
+          </span>
+        </div>
+      );
+
     default:
       return (
         <span className="font-bold text-white text-xs">
@@ -319,6 +379,7 @@ export const VisualPresetPicker: FC<VisualPresetPickerProps> = ({
   className = '',
   compact = false,
   hideHeader = false,
+  gridOnDesktop = false,
 }) => {
   const isNone = selectedStyle === 'none';
   const activePresetId: TextPresetId = normalizePresetId(selectedStyle);
@@ -383,7 +444,7 @@ export const VisualPresetPicker: FC<VisualPresetPickerProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
           <div className="flex items-center gap-2 font-semibold text-zinc-200">
             <Sparkles className="w-4 h-4 text-violet-400" />
-            <span>Preset Visual Subtitle (20 Gaya Unik & Swipeable)</span>
+            <span>Preset Visual Subtitle ({TEXT_PRESETS.length} Gaya Unik & Swipeable)</span>
           </div>
 
           {showDisableOption && (
@@ -444,7 +505,9 @@ export const VisualPresetPicker: FC<VisualPresetPickerProps> = ({
           aria-label="Pilih Gaya Subtitle Visual"
           onScroll={checkScrollState}
           onWheel={handleWheel}
-          className="flex flex-row items-stretch gap-3 overflow-x-auto pb-2.5 pt-1 px-1 scroll-smooth no-scrollbar snap-x snap-mandatory"
+          className={`flex flex-row items-stretch gap-3 overflow-x-auto pb-2.5 pt-1 px-1 scroll-smooth no-scrollbar snap-x snap-mandatory ${
+            gridOnDesktop ? 'lg:grid lg:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] lg:overflow-visible lg:snap-none' : ''
+          }`}
         >
           {filteredPresets.map((preset) => {
             const isActive = !isNone && activePresetId === preset.id;
@@ -457,7 +520,7 @@ export const VisualPresetPicker: FC<VisualPresetPickerProps> = ({
                 role="radio"
                 aria-checked={isActive}
                 onClick={() => onSelectPreset(preset.id)}
-                className={`group/card relative flex flex-col justify-between p-3 rounded-xl border text-left transition-all duration-200 cursor-pointer select-none w-[155px] sm:w-[170px] shrink-0 snap-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 min-h-[148px] sm:min-h-[158px] ${
+                className={`group/card relative flex flex-col justify-between p-3 rounded-xl border text-left transition-all duration-200 cursor-pointer select-none w-[155px] sm:w-[170px] ${gridOnDesktop ? 'lg:w-auto' : ''} shrink-0 snap-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 min-h-[148px] sm:min-h-[158px] ${
                   isActive
                     ? 'bg-violet-950/50 border-violet-500 ring-2 ring-violet-500/80 shadow-[0_0_24px_rgba(139,92,246,0.3)]'
                     : 'bg-zinc-900/70 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-800/60 text-zinc-400'

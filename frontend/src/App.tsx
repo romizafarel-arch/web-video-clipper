@@ -1,17 +1,27 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'sonner';
 import { Film } from 'lucide-react';
 import { Header } from './components/Header';
-import { StudioVideoPlayer } from './components/StudioVideoPlayer';
+import { StudioWorkspace } from './components/StudioWorkspace';
 import { GeneratorForm } from './components/GeneratorForm';
 import { JobProgressCard } from './components/JobProgressCard';
-import { ResultsGallery } from './components/ResultsGallery';
 import { HistoryModal } from './components/HistoryModal';
+import { ClipReviewPanel } from './components/ClipReviewPanel';
 import { SettingsModal } from './components/SettingsModal';
-import { ClipEditorModal } from './components/ClipEditorModal';
 import { Button } from './components/ui/button';
-import type { AppConfig, GeneratePayload, JobState, JobResult, GeneratedShort, HistoryShort, SubtitleStyle, EditableClip, EditClipResponse, FramingMode } from './types';
-import { fetchConfig, submitGenerate, fetchJob, cancelJob, fetchActiveJob, fetchHistory } from './lib/api';
+import type { AppConfig, GeneratePayload, JobState, JobResult, GeneratedShort, HistoryShort, SubtitleStyle, EditableClip, EditClipResponse, FramingMode, SessionAnalysis } from './types';
+import {
+  fetchConfig,
+  submitGenerate,
+  submitAnalyze,
+  fetchSessionAnalysis,
+  renderSession,
+  deleteHistorySession,
+  fetchJob,
+  cancelJob,
+  fetchActiveJob,
+  fetchHistory,
+} from './lib/api';
 
 const TERMINAL_STATUSES = new Set([
   'completed',
@@ -21,6 +31,7 @@ const TERMINAL_STATUSES = new Set([
   'canceled',
   'timeout',
   'interrupted',
+  'analyzed',
 ]);
 
 export function App() {
@@ -35,23 +46,52 @@ export function App() {
   const [isCanceling, setIsCanceling] = useState<boolean>(false);
   const [pollingError, setPollingError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'clipper' | 'studio'>('clipper');
+  const [review, setReview] = useState<SessionAnalysis | null>(null);
+  const [isStartingRender, setIsStartingRender] = useState<boolean>(false);
 
-  // Studio Player Sync States
   const [selectedClip, setSelectedClip] = useState<GeneratedShort | HistoryShort | null>(null);
   const [activeClipList, setActiveClipList] = useState<Array<GeneratedShort | HistoryShort>>([]);
   const [aspectRatio, setAspectRatio] = useState<string>('9:16');
   const [framingMode, setFramingMode] = useState<FramingMode>('podcast');
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>('karaoke');
   const [fontFamily, setFontFamily] = useState<string>('Montserrat Black');
-  const [previewSubtitleText, setPreviewSubtitleText] = useState<string>('TEKS SUBTITLE PRATINJAU');
-  const [studioEditingClip, setStudioEditingClip] = useState<EditableClip | null>(null);
 
   const pollIntervalRef = useRef<number | null>(null);
+  const lastPayloadRef = useRef<GeneratePayload | null>(null);
+  const reviewRef = useRef<HTMLDivElement | null>(null);
 
   const stopPolling = useCallback(() => {
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
       pollIntervalRef.current = null;
+    }
+  }, []);
+
+  const refreshHistoryCount = useCallback(() => {
+    fetchHistory().then((h) => setHistoryCount(h.total_videos)).catch(() => {});
+  }, []);
+
+  /** Puts a finished job's clips into the Studio. Returns false when it has none. */
+  const openResultInStudio = useCallback((result: JobResult | undefined): boolean => {
+    const shorts = result?.shorts;
+    if (!result || !shorts || shorts.length === 0) return false;
+    setJobResult(result);
+    setActiveClipList(shorts);
+    setSelectedClip(shorts[0]);
+    setViewMode('studio');
+    refreshHistoryCount();
+    return true;
+  }, [refreshHistoryCount]);
+
+  /** Loads an analyzed session's candidates into the review screen. */
+  const openReview = useCallback(async (folder: string): Promise<boolean> => {
+    try {
+      setReview(await fetchSessionAnalysis(folder));
+      setViewMode('clipper');
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memuat hasil analisis.');
+      return false;
     }
   }, []);
 
@@ -77,75 +117,52 @@ export function App() {
         setActiveJob(job);
         setPollingError(null);
 
-        if (TERMINAL_STATUSES.has(job.status)) {
-          stopPolling();
-          setIsLoading(false);
+        if (!TERMINAL_STATUSES.has(job.status)) return;
 
-          if (job.status === 'completed') {
+        stopPolling();
+        setIsLoading(false);
+
+        switch (job.status) {
+          case 'completed':
             toast.success('Pembuatan klip selesai.');
-            if (job.result) {
-              setJobResult(job.result);
-              if (job.result.shorts && job.result.shorts.length > 0) {
-                setActiveClipList(job.result.shorts);
-                setSelectedClip(job.result.shorts[0]);
-                if (job.result.shorts[0].title) {
-                  setPreviewSubtitleText(job.result.shorts[0].title);
-                }
-                setViewMode('studio');
-              }
-            }
-            fetchHistory().then((h) => setHistoryCount(h.total_videos)).catch(() => {});
-          } else if (job.status === 'partial') {
+            openResultInStudio(job.result);
+            break;
+          case 'partial': {
             const successClips = job.result?.shorts?.length ?? job.result?.stats?.success ?? 0;
             const failedCount = job.result?.stats?.failed ?? 0;
-            if (job.result && successClips > 0) {
-              setJobResult(job.result);
-              if (job.result.shorts && job.result.shorts.length > 0) {
-                setActiveClipList(job.result.shorts);
-                setSelectedClip(job.result.shorts[0]);
-                if (job.result.shorts[0].title) {
-                  setPreviewSubtitleText(job.result.shorts[0].title);
-                }
-                setViewMode('studio');
-              }
+            if (successClips > 0 && openResultInStudio(job.result)) {
               toast.warning(
                 job.error || `Selesai sebagian: ${successClips} klip berhasil dibuat, ${failedCount} klip gagal.`
               );
-              fetchHistory().then((h) => setHistoryCount(h.total_videos)).catch(() => {});
             } else {
               toast.error(job.error || 'Proses dihentikan dan tidak ada klip yang berhasil dibuat.');
             }
-          } else if (job.status === 'failed') {
+            break;
+          }
+          case 'analyzed':
+            if (job.session_folder && (await openReview(job.session_folder))) {
+              toast.success('Analisis selesai. Pilih klip yang mau dirender.');
+            }
+            refreshHistoryCount();
+            break;
+          case 'failed':
             toast.error(job.error || 'Proses pembuatan klip gagal.');
-          } else if (job.status === 'cancelled' || job.status === 'canceled') {
-            if (job.result?.shorts && job.result.shorts.length > 0) {
-              setJobResult(job.result);
-              setActiveClipList(job.result.shorts);
-              setSelectedClip(job.result.shorts[0]);
-              if (job.result.shorts[0].title) {
-                setPreviewSubtitleText(job.result.shorts[0].title);
-              }
-              setViewMode('studio');
-              toast.info(`Pekerjaan dibatalkan. ${job.result.shorts.length} klip tersimpan.`);
-              fetchHistory().then((h) => setHistoryCount(h.total_videos)).catch(() => {});
+            break;
+          case 'cancelled':
+          case 'canceled':
+            if (openResultInStudio(job.result)) {
+              toast.info(`Pekerjaan dibatalkan. ${job.result?.shorts?.length ?? 0} klip tersimpan.`);
             } else {
               toast.info('Pekerjaan telah dibatalkan.');
             }
-          } else if (job.status === 'timeout') {
-            if (job.result?.shorts && job.result.shorts.length > 0) {
-              setJobResult(job.result);
-              setActiveClipList(job.result.shorts);
-              setSelectedClip(job.result.shorts[0]);
-              if (job.result.shorts[0].title) {
-                setPreviewSubtitleText(job.result.shorts[0].title);
-              }
-              setViewMode('studio');
-              fetchHistory().then((h) => setHistoryCount(h.total_videos)).catch(() => {});
-            }
+            break;
+          case 'timeout':
+            openResultInStudio(job.result);
             toast.error(job.error || 'Pekerjaan melampaui batas waktu pengerjaan.');
-          } else if (job.status === 'interrupted') {
+            break;
+          case 'interrupted':
             toast.error(job.error || 'Pekerjaan terinterupsi (server terhenti).');
-          }
+            break;
         }
       } catch (err) {
         console.error('Polling error:', err);
@@ -155,7 +172,7 @@ export function App() {
 
     void poll();
     pollIntervalRef.current = window.setInterval(poll, 1500);
-  }, [stopPolling]);
+  }, [stopPolling, openResultInStudio, openReview, refreshHistoryCount]);
 
   // Initialize config, check active job, load history
   useEffect(() => {
@@ -192,19 +209,66 @@ export function App() {
     };
   }, [startPolling, stopPolling]);
 
-  const handleGenerate = async (payload: GeneratePayload) => {
+  const handleGenerate = async (payload: GeneratePayload, reviewFirst: boolean) => {
     setJobResult(null);
+    setReview(null);
+    lastPayloadRef.current = payload;
     setIsLoading(true);
     setPollingError(null);
 
     try {
-      const res = await submitGenerate(payload);
-      toast.info('Pekerjaan dimulai di server. Menginisialisasi pipeline...');
+      const res = reviewFirst ? await submitAnalyze(payload) : await submitGenerate(payload);
+      toast.info(
+        reviewFirst
+          ? 'Analisis dimulai. Klip belum dirender.'
+          : 'Pekerjaan dimulai di server. Menginisialisasi pipeline...'
+      );
       startPolling(res.job_id);
     } catch (err) {
       setIsLoading(false);
       const msg = err instanceof Error ? err.message : 'Gagal memulai proses.';
       toast.error(msg);
+    }
+  };
+
+  const handleRenderSelected = async (highlightIndexes: number[]) => {
+    if (!review) return;
+    const base = lastPayloadRef.current;
+    setIsStartingRender(true);
+    try {
+      const res = await renderSession(review.folder_name, {
+        highlight_indexes: highlightIndexes,
+        aspect_ratio: aspectRatio,
+        framing_mode: framingMode,
+        subtitle_style: subtitleStyle,
+        font_family: fontFamily,
+        gaming_preset: base?.gaming_preset,
+        gaming_layout: base?.gaming_layout,
+        enable_sfx: base?.enable_sfx,
+        remove_silence: base?.remove_silence,
+        auto_delete_source_video: base?.auto_delete_source_video,
+      });
+      setReview(null);
+      setJobResult(null);
+      toast.info(`Render ${highlightIndexes.length} klip terpilih dimulai.`);
+      startPolling(res.job_id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memulai render.');
+    } finally {
+      setIsStartingRender(false);
+    }
+  };
+
+  const handleDiscardReview = async () => {
+    if (!review) return;
+    if (!window.confirm('Buang sesi analisis ini beserta video sumbernya?')) return;
+    try {
+      await deleteHistorySession(review.folder_name);
+      setReview(null);
+      refreshHistoryCount();
+      toast.success('Sesi analisis dibuang.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuang sesi.');
     }
   };
 
@@ -273,9 +337,6 @@ export function App() {
             }
           : null
       );
-      if (updatedClip.title) {
-        setPreviewSubtitleText(updatedClip.title);
-      }
     }
 
     setActiveClipList((prev) =>
@@ -291,30 +352,38 @@ export function App() {
       )
     );
 
-    fetchHistory()
-      .then((h) => setHistoryCount(h.total_videos))
-      .catch(() => {});
+    refreshHistoryCount();
   };
 
-  const handleSelectStudioClip = (clip: GeneratedShort | HistoryShort) => {
-    setSelectedClip(clip);
-    if (clip.title) {
-      setPreviewSubtitleText(clip.title);
-    }
-  };
+  // Delayed so it runs after the history dialog releases its scroll lock.
+  useEffect(() => {
+    if (!review) return;
+    const timer = window.setTimeout(
+      () => reviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      250
+    );
+    return () => window.clearTimeout(timer);
+  }, [review]);
 
-  const handleOpenStudioEditor = () => {
-    if (!selectedClip) return;
+  const studioClips =
+    activeClipList.length > 0
+      ? activeClipList
+      : jobResult?.shorts && jobResult.shorts.length > 0
+      ? jobResult.shorts
+      : selectedClip
+      ? [selectedClip]
+      : [];
 
-    let folder = '';
+  const editableClip = useMemo<EditableClip | null>(() => {
+    if (!selectedClip) return null;
+
+    const folder =
+      'folder_name' in selectedClip && selectedClip.folder_name
+        ? selectedClip.folder_name
+        : jobResult?.session_folder ?? '';
+    if (!folder) return null;
+
     let clipIndex = 1;
-
-    if ('folder_name' in selectedClip && selectedClip.folder_name) {
-      folder = selectedClip.folder_name;
-    } else if (jobResult?.session_folder) {
-      folder = jobResult.session_folder;
-    }
-
     if ('clip_index' in selectedClip && typeof selectedClip.clip_index === 'number') {
       clipIndex = selectedClip.clip_index;
     } else if (jobResult?.shorts) {
@@ -324,7 +393,7 @@ export function App() {
       if (idx !== -1) clipIndex = idx + 1;
     }
 
-    setStudioEditingClip({
+    return {
       session_folder: folder,
       clip_index: clipIndex,
       title: selectedClip.title || selectedClip.filename || `Klip #${clipIndex}`,
@@ -336,23 +405,30 @@ export function App() {
       score: selectedClip.score,
       framing_mode: selectedClip.framing_mode || framingMode,
       gaming_preset: selectedClip.gaming_preset,
-    });
-  };
+      gaming_layout: selectedClip.gaming_layout,
+      subtitle_style: subtitleStyle,
+      font_family: selectedClip.font_family || fontFamily,
+    };
+  }, [selectedClip, jobResult, aspectRatio, framingMode, subtitleStyle, fontFamily]);
+
+  const hasStudioClips = Boolean(jobResult?.shorts?.length) || studioClips.length > 0;
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[#0A0A0F] text-[#F8FAFC] selection:bg-violet-600/30 selection:text-violet-300 w-full max-w-full overflow-x-hidden font-sans">
+    <div className="min-h-dvh flex flex-col bg-[#0A0A0F] text-[#F8FAFC] selection:bg-violet-600/30 selection:text-violet-300 w-full max-w-full overflow-x-clip font-sans">
       <div className="ambient-bg" aria-hidden="true" />
       <Toaster position="top-right" richColors theme="dark" />
       <Header
         config={config}
         historyCount={historyCount}
+        view={viewMode}
+        studioAvailable={hasStudioClips}
+        onChangeView={setViewMode}
         onOpenHistory={() => setIsHistoryOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
       <main className="flex-1 w-full max-w-[1536px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
         {viewMode === 'clipper' ? (
-          /* Mode 1: Clipper (1 kolom luas, max-w-7xl mx-auto) */
           <div className="w-full max-w-7xl mx-auto space-y-6 animate-in fade-in duration-200">
             <GeneratorForm
               config={config}
@@ -368,7 +444,6 @@ export function App() {
               onFramingModeChange={(mode) => setFramingMode(mode)}
             />
 
-            {/* Status Progres Pekerjaan */}
             {activeJob && (activeJob.status === 'running' || activeJob.status === 'queued' || activeJob.status === 'canceling') && (
               <div className="animate-in fade-in duration-300">
                 <JobProgressCard
@@ -381,7 +456,18 @@ export function App() {
               </div>
             )}
 
-            {/* Tombol Buka Studio jika klip sebelumnya ada */}
+            {review && (
+              <div ref={reviewRef} className="animate-in fade-in duration-300 scroll-mt-4">
+                <ClipReviewPanel
+                  key={review.folder_name}
+                  analysis={review}
+                  isBusy={isStartingRender}
+                  onRender={handleRenderSelected}
+                  onDiscard={handleDiscardReview}
+                />
+              </div>
+            )}
+
             {Boolean(jobResult?.shorts && jobResult.shorts.length > 0) && (
               <div className="flex justify-center sm:justify-end pt-1">
                 <Button
@@ -398,73 +484,15 @@ export function App() {
             )}
           </div>
         ) : (
-          /* Mode 2: Studio (1 kolom luas, max-w-7xl mx-auto) */
-          <div className="w-full max-w-7xl mx-auto space-y-6 animate-in fade-in duration-200">
-            {/* Header Bar Studio: Tombol Balik & Judul Klip Aktif */}
-            <div className="flex items-center justify-between pb-3 gap-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setViewMode('clipper')}
-                className="text-xs h-8 px-3 text-zinc-300 hover:text-white border-zinc-800 hover:bg-zinc-800/60 cursor-pointer shrink-0 flex items-center gap-1.5 rounded-lg"
-              >
-                ← Buat Klip Baru
-              </Button>
-
-              {selectedClip && (
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-xs text-zinc-400 hidden sm:inline">Klip Aktif:</span>
-                  <span className="text-xs font-mono text-cyan-400 bg-cyan-950/40 px-2.5 py-1 rounded-md border border-cyan-800/40 truncate max-w-xs sm:max-w-md">
-                    {selectedClip.title || selectedClip.filename}
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="glow-divider" aria-hidden="true" />
-
-            {/* Stage Pemutar Video & Monitor Subtitle */}
-            <StudioVideoPlayer
-              clip={selectedClip}
-              clipsList={
-                activeClipList.length > 0
-                  ? activeClipList
-                  : jobResult?.shorts && jobResult.shorts.length > 0
-                  ? jobResult.shorts
-                  : selectedClip
-                  ? [selectedClip]
-                  : []
-              }
-              onSelectClip={handleSelectStudioClip}
-              aspectRatio={aspectRatio}
-              subtitleStyle={subtitleStyle}
-              fontFamily={fontFamily}
-              subtitleText={previewSubtitleText}
-              framingMode={framingMode}
-              onSubtitleTextChange={(txt) => setPreviewSubtitleText(txt)}
-              onAspectRatioChange={(ratio) => setAspectRatio(ratio)}
-              onSubtitleStyleChange={(style) => setSubtitleStyle(style)}
-              onFontFamilyChange={(font) => setFontFamily(font)}
-              onClearClip={() => setSelectedClip(null)}
-              onEditClip={handleOpenStudioEditor}
+          <div className="w-full animate-in fade-in duration-200">
+            <StudioWorkspace
+              clips={studioClips}
+              selected={selectedClip}
+              editable={editableClip}
+              onSelect={setSelectedClip}
+              onClipSaved={handleClipUpdated}
+              onNewClip={() => setViewMode('clipper')}
             />
-
-            {/* Antrean Klip Hasil */}
-            {jobResult && (
-              <div className="pt-2">
-                <ResultsGallery
-                  result={jobResult}
-                  selectedClip={selectedClip}
-                  onSelectClip={(clip: GeneratedShort) => {
-                    handleSelectStudioClip(clip);
-                    if (jobResult.shorts && jobResult.shorts.length > 0) {
-                      setActiveClipList(jobResult.shorts);
-                    }
-                  }}
-                  onClipUpdated={handleClipUpdated}
-                />
-              </div>
-            )}
           </div>
         )}
       </main>
@@ -474,37 +502,21 @@ export function App() {
         <p>Reef Clipper • Studio Pemotong Video YouTube ke Klip Pendek</p>
       </footer>
 
-      {/* Studio Clip Editor Modal */}
-      {studioEditingClip && (
-        <ClipEditorModal
-          isOpen={Boolean(studioEditingClip)}
-          onClose={() => setStudioEditingClip(null)}
-          clip={studioEditingClip}
-          onClipSaved={(updatedClip) => {
-            handleClipUpdated(updatedClip);
-            setStudioEditingClip(null);
-          }}
-        />
-      )}
-
-      {/* History Modal */}
       <HistoryModal
         isOpen={isHistoryOpen}
         onClose={() => setIsHistoryOpen(false)}
         onHistoryChange={(newCount) => setHistoryCount(newCount)}
+        onResumeReview={(folder) => {
+          setIsHistoryOpen(false);
+          void openReview(folder);
+        }}
         onSelectClipForStudio={(clip, sessionClips) => {
           setSelectedClip(clip);
-          if (sessionClips && sessionClips.length > 0) {
-            setActiveClipList(sessionClips);
-          } else {
-            setActiveClipList([clip]);
-          }
-          if (clip.title) setPreviewSubtitleText(clip.title);
+          setActiveClipList(sessionClips && sessionClips.length > 0 ? sessionClips : [clip]);
           setViewMode('studio');
         }}
       />
 
-      {/* Settings Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}

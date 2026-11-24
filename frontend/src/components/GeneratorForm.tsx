@@ -23,6 +23,7 @@ import {
   X,
   Volume2,
   Zap,
+  Type,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -42,7 +43,7 @@ import { FontFamilyPicker } from './FontFamilyPicker';
 import { SubtitleVideoPreview } from './SubtitleVideoPreview';
 import { TEXT_PRESETS, normalizePresetId } from '../lib/textPresets';
 import { getDefaultFontForPreset } from '../lib/fontFamilyLibrary';
-import { ILLUSTRATION_TRANSCRIPT_TEXT } from '../lib/illustrationTranscript';
+import { getIllustrationTranscript } from '../lib/illustrationTranscript';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from './ui/card';
 import { Input } from './ui/input';
 import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
@@ -61,7 +62,7 @@ export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
   {
     id: 'podcast',
     label: 'Podcast Dialog',
-    badge: '🎙️ Podcast',
+    badge: 'Podcast',
     url: 'https://www.youtube.com/watch?v=0tUqIHwHDEc',
     framingMode: 'podcast',
     aspectRatio: '9:16',
@@ -69,7 +70,7 @@ export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
   {
     id: 'gaming',
     label: 'Gaming Stream',
-    badge: '🎮 Gaming',
+    badge: 'Gaming',
     url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
     framingMode: 'gaming',
     aspectRatio: '9:16',
@@ -77,7 +78,7 @@ export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
   {
     id: 'vlog',
     label: 'Vlog / Monolog',
-    badge: '👤 Vlog',
+    badge: 'Single',
     url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
     framingMode: 'single',
     aspectRatio: '9:16',
@@ -85,7 +86,7 @@ export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
   {
     id: 'center',
     label: 'Studio Center',
-    badge: '🎯 Center Crop',
+    badge: 'Center',
     url: 'https://www.youtube.com/watch?v=21X5lGlDOfg',
     framingMode: 'center',
     aspectRatio: '9:16',
@@ -95,7 +96,7 @@ export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
 interface GeneratorFormProps {
   config: AppConfig | null;
   isLoading: boolean;
-  onSubmit: (payload: GeneratePayload) => void;
+  onSubmit: (payload: GeneratePayload, reviewFirst: boolean) => void;
   aspectRatio?: string;
   onAspectRatioChange?: (ratio: string) => void;
   subtitleStyle?: SubtitleStyle;
@@ -126,7 +127,7 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
   const [localFramingMode, setLocalFramingMode] = useState<FramingMode>('podcast');
   const [localSubtitleStyle, setLocalSubtitleStyle] = useState<SubtitleStyle>('karaoke');
   const [subtitleTab, setSubtitleTab] = useState<'preset' | 'font'>('preset');
-  const [previewText, setPreviewText] = useState(ILLUSTRATION_TRANSCRIPT_TEXT);
+  const [customPreviewText, setCustomPreviewText] = useState<string | null>(null);
   const [isSubtitleOpen, setIsSubtitleOpen] = useState(false);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const [cookiesFile, setCookiesFile] = useState<File | null>(null);
@@ -134,6 +135,14 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
   const aspectRatio = propAspectRatio ?? localAspectRatio;
   const subtitleStyle = propSubtitleStyle ?? localSubtitleStyle;
   const framingMode = propFramingMode ?? localFramingMode;
+
+  const syncedPreviewText = getIllustrationTranscript(aspectRatio, framingMode).text;
+  const previewText = customPreviewText ?? syncedPreviewText;
+  const handlePreviewTextChange = (nextText: string) => {
+    setCustomPreviewText(
+      nextText.trim().toLowerCase() === syncedPreviewText.toLowerCase() ? null : nextText
+    );
+  };
 
   const defaultFontForActivePreset = getDefaultFontForPreset(normalizePresetId(subtitleStyle));
   const [localFontFamily, setLocalFontFamily] = useState<string>(() => propFontFamily || defaultFontForActivePreset);
@@ -146,12 +155,13 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
 
   const [gamingPreset, setGamingPreset] = useState<string>('auto');
   const [gamingLayout, setGamingLayout] = useState<GamingLayout>('cam_top');
-  const [videoQuality, setVideoQuality] = useState('720');
+  const [videoQuality, setVideoQuality] = useState('1080');
   const [autoDeleteSource, setAutoDeleteSource] = useState(
     () => config?.auto_delete_source_video ?? true
   );
   const [enableSfx, setEnableSfx] = useState<boolean>(true);
   const [removeSilence, setRemoveSilence] = useState<boolean>(false);
+  const [reviewFirst, setReviewFirst] = useState<boolean>(false);
 
   const handleAspectRatioChange = (val: string) => {
     setLocalAspectRatio(val);
@@ -377,30 +387,35 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
       payload.gaming_layout = gamingLayout;
     }
 
-    onSubmit(payload);
+    onSubmit(payload, reviewFirst && mode === 'local');
   };
 
   const activePresetDef = TEXT_PRESETS.find((p) => p.id === normalizePresetId(subtitleStyle));
 
   return (
-    <Card className="border border-white/[0.08] bg-[#12121A] text-zinc-100 shadow-md relative overflow-hidden rounded-2xl w-full max-w-full">
+    <>
+    <div className="flex flex-col items-center gap-3 pt-4 pb-2 text-center sm:pt-8">
+      <Badge
+        variant="outline"
+        className="rounded-full border-violet-500/40 bg-violet-500/10 px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-violet-200"
+      >
+        AI clipper YouTube · {mode.toUpperCase()}
+      </Badge>
+      <h1 className="max-w-3xl font-headline text-3xl font-extrabold leading-[1.1] tracking-tight text-white sm:text-5xl">
+        Tempel link, dapat klip siap upload.
+      </h1>
+      <p className="max-w-xl text-sm text-zinc-400 sm:text-base">
+        AI memilih momen terbaik, mengikuti wajah, dan menambah subtitle. Semua bisa dipoles lagi di Studio.
+      </p>
+    </div>
+    <Card className="border border-white/[0.08] bg-[#12121A] text-zinc-100 shadow-md relative overflow-clip rounded-2xl w-full max-w-full">
       <form onSubmit={handleSubmit} className="p-3 sm:p-5 space-y-3.5 sm:space-y-4">
-        {/* Header Modul */}
-        <CardHeader className="p-0 border-b border-white/[0.08] pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <CardTitle className="text-lg sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2 font-headline">
-                <Video className="w-5 h-5 text-violet-400 shrink-0" />
-                <span className="truncate">Pengaturan Klip</span>
-              </CardTitle>
-              <CardDescription className="text-xs sm:text-sm text-zinc-400 mt-1 font-sans line-clamp-1">
-                Tempel URL YouTube dan tentukan parameter untuk memotong klip video.
-              </CardDescription>
-            </div>
-            <Badge variant="outline" className="text-xs sm:text-sm font-mono px-2.5 py-1 rounded-lg bg-zinc-950 border-zinc-800 text-zinc-300 shrink-0">
-              {mode.toUpperCase()}
-            </Badge>
-          </div>
+        <CardHeader className="sr-only">
+          <CardTitle>
+            <Video aria-hidden="true" />
+            Pengaturan Klip
+          </CardTitle>
+          <CardDescription>Tempel URL YouTube dan tentukan parameter untuk memotong klip video.</CardDescription>
         </CardHeader>
 
         <CardContent className="p-0 space-y-4 sm:space-y-4.5">
@@ -412,7 +427,7 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
             >
               <span>URL Video YouTube</span>
             </label>
-            <div className="relative flex items-center">
+            <div className="relative flex items-center rounded-2xl bg-gradient-to-r from-violet-500/80 to-cyan-400/60 p-[2px] shadow-[0_16px_48px_rgba(139,92,246,0.2)]">
               <Input
                 id="youtube-url"
                 type="url"
@@ -421,14 +436,14 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 disabled={isLoading}
-                className="w-full h-11 sm:h-12 pl-3.5 pr-24 rounded-xl bg-zinc-950 border-zinc-800 text-zinc-100 placeholder-zinc-500 focus-visible:border-violet-500 focus-visible:ring-violet-500 text-sm sm:text-base font-medium transition-colors"
+                className="w-full h-12 sm:h-14 pl-4 pr-28 rounded-[14px] bg-[#0f0f18] border-0 text-zinc-100 placeholder-zinc-500 focus-visible:border-violet-500 focus-visible:ring-violet-500 text-sm sm:text-base font-medium transition-colors"
               />
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={handlePaste}
-                className="absolute right-1.5 h-8 sm:h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border-zinc-700/80 text-xs sm:text-sm text-zinc-200 flex items-center gap-1.5 font-medium cursor-pointer"
+                className="absolute right-3 h-8 sm:h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border-zinc-700/80 text-xs sm:text-sm text-zinc-200 flex items-center gap-1.5 font-medium cursor-pointer"
                 title="Tempel dari Clipboard"
                 aria-label="Tempel URL dari Clipboard"
               >
@@ -439,9 +454,8 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
 
             {/* Quick Sample URL Pills */}
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <span className="text-[11px] sm:text-xs font-semibold text-zinc-400 flex items-center gap-1 select-none">
-                <Sparkles className="w-3 h-3 text-violet-400 shrink-0" />
-                <span>Quick Sample:</span>
+              <span className="text-xs font-semibold text-zinc-400 select-none">
+                Contoh URL:
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {QUICK_SAMPLE_URLS.map((sample) => {
@@ -451,18 +465,15 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                       key={sample.id}
                       type="button"
                       onClick={() => handleSelectQuickSample(sample)}
-                      className={`card-hover-lift text-xs px-3 py-1.5 min-h-[36px] rounded-full border transition-all flex items-center gap-1.5 font-medium cursor-pointer ${
+                      className={`card-hover-lift text-xs px-3 py-2 min-h-[44px] rounded-lg border transition-all flex items-center gap-1.5 font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                         isCurrent
-                          ? 'bg-violet-950/80 border-violet-500/80 text-violet-200 ring-1 ring-violet-500/40 shadow-sm'
+                          ? 'bg-violet-950/80 border-violet-500/80 text-violet-100 ring-1 ring-violet-500/40'
                           : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 hover:bg-zinc-900/80'
                       }`}
                       title={`Muat contoh ${sample.label} (${sample.url})`}
                       aria-label={`Pilih URL contoh ${sample.label}`}
                     >
-                      <span className="font-semibold">{sample.badge}</span>
-                      <span className="text-zinc-400 text-xs hidden xs:inline">
-                        {sample.label}
-                      </span>
+                      <span className="font-semibold">{sample.label}</span>
                     </button>
                   );
                 })}
@@ -647,7 +658,6 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                       }`}
                     >
                       <div className="text-xs sm:text-sm font-bold truncate">Facecam Atas</div>
-                      <div className="text-[11px] sm:text-xs text-fuchsia-300/90 font-medium truncate">Windah Basudara style</div>
                     </button>
                     <button
                       type="button"
@@ -691,14 +701,14 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
           </div>
 
           {/* 4. Subtitle & Tipografi (Collapsible Accordion) */}
-          <div className="rounded-xl border border-white/[0.08] bg-zinc-950/70 overflow-hidden">
+          <div className="rounded-xl border border-white/[0.08] bg-zinc-950/70 overflow-clip">
             <button
               type="button"
               onClick={() => setIsSubtitleOpen((prev) => !prev)}
-              className="w-full min-h-[44px] sm:min-h-[48px] flex items-center justify-between px-3.5 py-2.5 text-sm sm:text-base font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer select-none"
+              className="w-full min-h-[44px] sm:min-h-[48px] flex items-center justify-between px-3.5 py-2.5 text-sm sm:text-base font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-violet-400 shrink-0" />
+                <Type className="w-4 h-4 sm:w-5 sm:h-5 text-violet-400 shrink-0" />
                 <span className="font-headline">Gaya & Preset Subtitle</span>
               </div>
               {isSubtitleOpen ? (
@@ -709,34 +719,36 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
             </button>
 
             {isSubtitleOpen && (
-              <div className="p-3.5 sm:p-5 border-t border-white/[0.08] space-y-3.5 sm:space-y-4 bg-zinc-950/90 animate-in fade-in duration-200">
-                {/* Live Video Animated Subtitle Preview Stage */}
-                <SubtitleVideoPreview
-                  subtitleStyle={subtitleStyle}
-                  activeFont={activeFont}
-                  aspectRatio={aspectRatio}
-                  previewText={previewText}
-                  onPreviewTextChange={setPreviewText}
-                  framingMode={framingMode}
-                />
+              <div className="p-3.5 sm:p-5 border-t border-white/[0.08] space-y-3.5 sm:space-y-4 bg-zinc-950/90 animate-in fade-in duration-200 lg:grid lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:gap-5 lg:items-start lg:space-y-0">
+                <div className="min-w-0 lg:sticky lg:top-4">
+                  <SubtitleVideoPreview
+                    subtitleStyle={subtitleStyle}
+                    activeFont={activeFont}
+                    aspectRatio={aspectRatio}
+                    previewText={previewText}
+                    onPreviewTextChange={handlePreviewTextChange}
+                    framingMode={framingMode}
+                    gamingLayout={gamingLayout}
+                  />
+                </div>
 
                 {/* Segmented Control Tabs */}
-                <div className="space-y-3 pt-1">
-                  <div className="flex p-1 bg-zinc-950 border border-zinc-800/90 rounded-xl gap-1.5" role="tablist">
+                <div className="space-y-3 pt-1 min-w-0">
+                  <div className="grid grid-cols-2 p-1 bg-zinc-950 border border-zinc-800/90 rounded-xl gap-1.5" role="tablist">
                     <button
                       type="button"
                       role="tab"
                       aria-selected={subtitleTab === 'preset'}
                       onClick={() => setSubtitleTab('preset')}
-                      className={`flex-1 min-h-[38px] py-1.5 px-3.5 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      className={`min-w-0 min-h-[44px] py-2 px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 overflow-hidden transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                         subtitleTab === 'preset'
                           ? 'bg-violet-600 text-white shadow-sm'
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <span>🎨 Gaya Preset</span>
+                      <span className="truncate">Gaya Preset</span>
                       {subtitleStyle !== 'none' && (
-                        <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-violet-700/80 text-violet-100 ml-1">
+                        <span className="hidden sm:inline-block text-xs font-mono font-medium px-2 py-0.5 rounded bg-violet-700/80 text-violet-100 truncate max-w-[100px]">
                           {activePresetDef?.name?.split(' ')[0] || 'Aktif'}
                         </span>
                       )}
@@ -746,14 +758,14 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                       role="tab"
                       aria-selected={subtitleTab === 'font'}
                       onClick={() => setSubtitleTab('font')}
-                      className={`flex-1 min-h-[38px] py-1.5 px-3.5 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      className={`min-w-0 min-h-[44px] py-2 px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 overflow-hidden transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                         subtitleTab === 'font'
                           ? 'bg-violet-600 text-white shadow-sm'
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <span>🔤 Pilihan Font</span>
-                      <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 ml-1 truncate max-w-[120px]">
+                      <span className="truncate">Pilihan Font</span>
+                      <span className="hidden sm:inline-block text-xs font-mono font-medium px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 truncate max-w-[110px]">
                         {activeFont}
                       </span>
                     </button>
@@ -767,6 +779,7 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                         onSelectPreset={handleSubtitleStyleChange}
                         compact={false}
                         hideHeader={true}
+                        gridOnDesktop
                       />
                     </div>
                   ) : (
@@ -832,11 +845,12 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                 {/* Resolusi */}
                 <div className="space-y-2">
                   <span className="text-sm sm:text-base font-bold text-zinc-100 block">Resolusi Video</span>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
                       { id: '720', label: '720p HD' },
                       { id: '1080', label: '1080p FHD' },
-                      { id: '480', label: '480p SD' },
+                      { id: '1440', label: '1440p QHD' },
+                      { id: '2160', label: '2160p 4K' },
                     ].map((q) => (
                       <button
                         type="button"
@@ -1133,6 +1147,35 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
             )}
           </div>
 
+          {/* Review sebelum render (hanya Local Engine) */}
+          <label
+            htmlFor="review-first-toggle"
+            className={`flex items-start gap-2.5 p-3 rounded-lg border select-none transition-colors ${
+              mode !== 'local'
+                ? 'opacity-50 bg-zinc-900/60 border-zinc-800 text-zinc-500'
+                : reviewFirst
+                ? 'bg-violet-950/20 border-violet-500/40 text-white cursor-pointer'
+                : 'bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer'
+            }`}
+          >
+            <input
+              id="review-first-toggle"
+              type="checkbox"
+              checked={reviewFirst && mode === 'local'}
+              disabled={mode !== 'local'}
+              onChange={(e) => setReviewFirst(e.target.checked)}
+              className="w-4 h-4 mt-0.5 rounded border-zinc-700 bg-zinc-900 accent-violet-600 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer shrink-0"
+            />
+            <div className="space-y-1">
+              <div className="font-semibold text-xs sm:text-sm">Lihat klip pilihan AI sebelum render</div>
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                {mode === 'local'
+                  ? 'AI menganalisis video dulu. Kamu pilih klip mana yang dirender.'
+                  : 'Hanya tersedia di Local Engine.'}
+              </p>
+            </div>
+          </label>
+
           {/* 6. Grand Primary Submit Button */}
           <Button
             type="submit"
@@ -1149,12 +1192,13 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
             ) : (
               <>
                 <Wand2 className="w-5 h-5" />
-                <span>Buat Klip Video</span>
+                <span>{reviewFirst && mode === 'local' ? 'Analisis & Pilih Klip' : 'Buat Klip Video'}</span>
               </>
             )}
           </Button>
         </CardContent>
       </form>
     </Card>
+    </>
   );
 };

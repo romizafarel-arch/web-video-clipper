@@ -38,6 +38,8 @@ LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "auto")  # auto / cpu /
 LOCAL_OUTPUT_DIR = os.getenv("LOCAL_OUTPUT_DIR", "output")
 JOB_TIMEOUT_SECONDS = float(os.getenv("JOB_TIMEOUT_SECONDS", "1800"))
 AUTO_DELETE_SOURCE_VIDEO = os.getenv("AUTO_DELETE_SOURCE_VIDEO", "true").strip().lower() in ("true", "1", "yes")
+# Analyzed sessions that were never rendered are deleted after this many seconds (default 24h).
+ANALYSIS_TTL_SECONDS = float(os.getenv("ANALYSIS_TTL_SECONDS", "86400"))
 # Pull YouTube "Most replayed" heatmap + timestamped comments to rank highlights (best-effort).
 ENABLE_VIEWER_SIGNALS = os.getenv("ENABLE_VIEWER_SIGNALS", "true").strip().lower() in ("true", "1", "yes")
 REEF_FLOW_WEBHOOK_URL = os.getenv("REEF_FLOW_WEBHOOK_URL", "").strip()

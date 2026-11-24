@@ -3,21 +3,19 @@ import {
   Play,
   Pause,
   RotateCcw,
-  Sparkles,
   Type,
-  AlignVerticalJustifyCenter,
-  AlignVerticalJustifyStart,
   Film,
   Volume2,
   VolumeX,
   Mic,
 } from 'lucide-react';
-import type { SubtitleStyle, FramingMode, SubtitleFontSizeScale } from '../types';
+import type { SubtitleStyle, FramingMode, GamingLayout, SubtitleFontSizeScale } from '../types';
 import { LiveSubtitleOverlay } from './LiveSubtitleOverlay';
 import { normalizePresetId, getTextPreset } from '../lib/textPresets';
 import {
-  ILLUSTRATION_TRANSCRIPT_TEXT,
-  ILLUSTRATION_CUES,
+  getIllustrationTranscript,
+  resolveSyncedIllustrationCues,
+  getActiveWordFromCues,
 } from '../lib/illustrationTranscript';
 
 export interface SubtitleVideoPreviewProps {
@@ -27,6 +25,7 @@ export interface SubtitleVideoPreviewProps {
   previewText: string;
   onPreviewTextChange: (text: string) => void;
   framingMode?: FramingMode;
+  gamingLayout?: GamingLayout;
   sampleVideoUrl?: string;
   fontSizeScale?: SubtitleFontSizeScale | number;
 }
@@ -48,8 +47,10 @@ export const getIllustrationVideoUrl = (
   if (aspectRatio === '1:1') {
     return '/videos/preview-1-1.mp4';
   }
-  // 9:16 vertical presets
+  // 9:16 vertical presets: each framing mode uses distinct matching footage
   switch (framingMode) {
+    case 'dual':
+      return '/videos/preview-9-16-dual.mp4';
     case 'gaming':
       return '/videos/preview-9-16-gaming.mp4';
     case 'single':
@@ -69,27 +70,31 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
   previewText,
   onPreviewTextChange,
   framingMode = 'podcast',
+  gamingLayout = 'cam_top',
   sampleVideoUrl,
   fontSizeScale = 'medium',
 }) => {
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(6);
-  const [subtitlePosition, setSubtitlePosition] = useState<'center' | 'bottom'>('bottom');
   const [isMuted, setIsMuted] = useState<boolean>(true);
   const [videoLoaded, setVideoLoaded] = useState<boolean>(false);
   const [hasVideoError, setHasVideoError] = useState<boolean>(false);
-  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTimeRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(isPlaying);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
   const resolvedVideoUrl = sampleVideoUrl || getIllustrationVideoUrl(aspectRatio, framingMode);
+  const activeTranscript = getIllustrationTranscript(aspectRatio, framingMode);
 
   const presetId = normalizePresetId(subtitleStyle);
   const activePreset = getTextPreset(presetId);
 
-  // Toggle audio mute / sound
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const next = !prev;
@@ -104,20 +109,19 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
     });
   }, []);
 
-  // Auto-play / update when video source changes based on aspect ratio or framing
+  // Reset playback state only when switching to a different preview video source.
   useEffect(() => {
     setHasVideoError(false);
     setVideoLoaded(false);
+    setCurrentTime(0);
     if (videoRef.current) {
       videoRef.current.currentTime = 0;
-      setCurrentTime(0);
-      if (isPlaying) {
+      if (isPlayingRef.current) {
         void videoRef.current.play().catch(() => {});
       }
     }
-  }, [resolvedVideoUrl, isPlaying]);
+  }, [resolvedVideoUrl]);
 
-  // Play / Pause toggle
   const togglePlayPause = useCallback(() => {
     if (videoRef.current && videoLoaded && !hasVideoError) {
       if (videoRef.current.paused) {
@@ -132,7 +136,6 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
     }
   }, [videoLoaded, hasVideoError]);
 
-  // Reset to beginning
   const handleReset = useCallback(() => {
     if (videoRef.current && videoLoaded && !hasVideoError) {
       videoRef.current.currentTime = 0;
@@ -142,7 +145,6 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
     setCurrentTime(0);
   }, [videoLoaded, hasVideoError]);
 
-  // Video timeupdate sync
   const handleTimeUpdate = useCallback(() => {
     if (videoRef.current) {
       setCurrentTime(videoRef.current.currentTime);
@@ -192,18 +194,21 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
     return () => cancelAnimationFrame(animId);
   }, [isPlaying, duration, videoLoaded, hasVideoError]);
 
-  // Responsive aspect ratio styling - cleanly proportioned and well-fitted
   const aspectClass =
     aspectRatio === '9:16'
-      ? 'aspect-[9/16] h-[340px] sm:h-[400px] md:h-[440px] max-h-[62vh] w-auto max-w-full'
+      ? 'aspect-[9/16] h-[340px] sm:h-[400px] md:h-[440px] lg:h-[min(60dvh,600px)] max-h-[62vh] w-auto max-w-full'
       : aspectRatio === '1:1'
-      ? 'aspect-square h-[280px] sm:h-[340px] md:h-[380px] max-h-[55vh] w-auto max-w-full'
+      ? 'aspect-square h-[280px] sm:h-[340px] md:h-[380px] lg:h-[min(50dvh,360px)] max-h-[55vh] w-auto max-w-full'
       : 'aspect-video w-full max-w-[560px] h-auto max-h-[360px]';
 
   const formatBadgeLabel =
     aspectRatio === '9:16'
-      ? framingMode === 'gaming'
-        ? '9:16 Gaming 2-Layer'
+      ? framingMode === 'dual'
+        ? '9:16 Dual Wajah'
+        : framingMode === 'gaming'
+        ? gamingLayout === 'cam_bottom'
+          ? '9:16 Gaming · Cam Bawah'
+          : '9:16 Gaming · Cam Atas'
         : framingMode === 'single'
         ? '9:16 Single Face'
         : framingMode === 'center'
@@ -213,40 +218,23 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
       ? '1:1 Persegi'
       : '16:9 Lanskap';
 
-  // Speech transcript synchronization check
+  const supportsSyncedTranscript = !sampleVideoUrl;
+  const syncedCues = supportsSyncedTranscript
+    ? resolveSyncedIllustrationCues(previewText, aspectRatio, framingMode)
+    : null;
   const isSpeechTranscript =
-    previewText.trim().toLowerCase() === ILLUSTRATION_TRANSCRIPT_TEXT.toLowerCase();
+    supportsSyncedTranscript &&
+    previewText.trim().toLowerCase() === activeTranscript.text.toLowerCase();
 
   let activeWord = '';
   let wordIndexDisplay = 0;
   let totalWordsDisplay = 0;
 
-  if (isSpeechTranscript) {
-    const activeCue =
-      ILLUSTRATION_CUES.find(
-        (cue) => currentTime >= cue.start && currentTime < cue.end
-      ) ||
-      (currentTime >= 5.9
-        ? ILLUSTRATION_CUES[ILLUSTRATION_CUES.length - 1]
-        : ILLUSTRATION_CUES[0]);
-
-    totalWordsDisplay = activeCue.words.length;
-    const foundIdx = activeCue.words.findIndex(
-      (w) => currentTime >= w.start && currentTime <= w.end
-    );
-    if (foundIdx !== -1) {
-      wordIndexDisplay = foundIdx + 1;
-      activeWord = activeCue.words[foundIdx].word;
-    } else {
-      let lastStarted = 0;
-      for (let i = 0; i < activeCue.words.length; i++) {
-        if (currentTime >= activeCue.words[i].start) {
-          lastStarted = i;
-        }
-      }
-      wordIndexDisplay = lastStarted + 1;
-      activeWord = activeCue.words[lastStarted]?.word || '';
-    }
+  if (syncedCues) {
+    const active = getActiveWordFromCues(syncedCues, currentTime);
+    totalWordsDisplay = Math.max(1, active.words.length);
+    wordIndexDisplay = active.activeWordIndex + 1;
+    activeWord = active.activeWord;
   } else {
     const words = previewText.trim().split(/\s+/).filter(Boolean);
     totalWordsDisplay = Math.max(1, words.length);
@@ -261,93 +249,49 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
   return (
     <div className="space-y-3">
       {/* Main Video Monitor Stage */}
-      <div className="relative w-full min-h-[300px] sm:min-h-[340px] md:min-h-[380px] rounded-2xl bg-[#07070b] border border-zinc-800/90 overflow-hidden flex flex-col items-center justify-center p-3 sm:p-5 shadow-2xl group select-none">
-        {/* Subtle Ambient Background Grid / Theater Mood */}
-        <div
-          className="absolute inset-0 opacity-15 pointer-events-none"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.25) 1px, transparent 0)',
-            backgroundSize: '16px 16px',
-          }}
-        />
-
-        {/* Top Floating Status Bar */}
-        <div className="absolute top-3 inset-x-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
-          {/* Live Indicator */}
-          <div className="flex items-center gap-1.5 pointer-events-auto">
-            <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-zinc-950/90 text-violet-300 border border-violet-500/30 flex items-center gap-1.5 backdrop-blur-md shadow-lg">
+      <div className="relative w-full rounded-2xl bg-[#07070b] border border-zinc-800/90 overflow-hidden flex flex-col items-center justify-center p-3 sm:p-4 gap-3 select-none">
+        {/* Top Status & Controls Bar (in-flow so it never overlaps faces on mobile or desktop) */}
+        <div className="w-full flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-zinc-900 text-zinc-200 border border-zinc-800 flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
+                  isPlaying ? 'bg-emerald-400' : 'bg-zinc-500'
                 }`}
+                aria-hidden="true"
               />
-              <span>{isPlaying ? 'PREVIEW VIDEO ANIMASI' : 'VIDEO DIJEDA'}</span>
+              <span>{isPlaying ? 'Diputar' : 'Dijeda'}</span>
             </span>
 
             {subtitleStyle !== 'none' && isSpeechTranscript && (
-              <span className="hidden lg:inline-flex text-[11px] font-mono px-2 py-1 rounded-lg bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 backdrop-blur-md items-center gap-1">
+              <span className="hidden lg:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 items-center gap-1">
                 <Mic className="w-3 h-3 text-emerald-400" />
                 <span>Audio Sinkron</span>
               </span>
             )}
 
             {subtitleStyle !== 'none' && activePreset && (
-              <span className="hidden md:inline-flex text-[11px] font-mono px-2 py-1 rounded-lg bg-violet-950/70 text-violet-300 border border-violet-800/60 backdrop-blur-md">
+              <span className="hidden md:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-violet-950/70 text-violet-200 border border-violet-700/60">
                 {activePreset.name}
               </span>
             )}
 
             {subtitleStyle !== 'none' && activeWord && (
-              <span className="hidden sm:inline-flex text-[11px] font-mono px-2 py-1 rounded-lg bg-black/70 text-amber-300 border border-amber-500/30 backdrop-blur-md">
+              <span className="hidden sm:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-zinc-900 text-amber-300 border border-zinc-800">
                 Kata {wordIndexDisplay}/{totalWordsDisplay}: &quot;{activeWord}&quot;
               </span>
             )}
           </div>
 
-          {/* Top Right Controls (Position Toggle + Aspect Ratio) */}
-          <div className="flex items-center gap-1.5 pointer-events-auto">
-            {/* Fit Mode Toggle */}
-            <button
-              type="button"
-              onClick={() => setFitMode((prev) => (prev === 'contain' ? 'cover' : 'contain'))}
-              className="text-[11px] font-medium px-2 py-1 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-700/80 transition-colors flex items-center gap-1 cursor-pointer backdrop-blur-md shadow-sm"
-              title="Ganti Mode Pas Video (Pas: utuh 100% / Penuh: cover frame)"
-              aria-label={`Mode tampilan video: ${fitMode === 'contain' ? 'Pas (Fit)' : 'Penuh (Fill)'}`}
-            >
-              <span>{fitMode === 'contain' ? '📐 Pas' : '🔍 Penuh'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setSubtitlePosition((prev) => (prev === 'bottom' ? 'center' : 'bottom'))
-              }
-              className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-700/80 transition-colors flex items-center gap-1.5 cursor-pointer backdrop-blur-md shadow-sm"
-              title="Ganti Posisi Subtitle (Bawah / Tengah)"
-            >
-              {subtitlePosition === 'bottom' ? (
-                <>
-                  <AlignVerticalJustifyStart className="w-3 h-3 text-cyan-400 rotate-180" />
-                  <span className="hidden xs:inline">Posisi:</span> Bawah
-                </>
-              ) : (
-                <>
-                  <AlignVerticalJustifyCenter className="w-3 h-3 text-violet-400" />
-                  <span className="hidden xs:inline">Posisi:</span> Tengah
-                </>
-              )}
-            </button>
-
-            <span className="text-[11px] font-mono font-medium px-2 py-1 rounded-lg bg-zinc-950/90 text-zinc-300 border border-zinc-800 backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-mono font-medium px-2.5 py-1.5 rounded-md bg-zinc-950 text-zinc-200 border border-zinc-800">
               {formatBadgeLabel}
             </span>
           </div>
         </div>
 
-        {/* Video Canvas Box (Framed to Selected Aspect Ratio) */}
         <div
-          className={`@container [container-type:inline-size] relative ${aspectClass} rounded-2xl overflow-hidden border-2 border-zinc-800/90 bg-black shadow-2xl flex items-center justify-center transition-all duration-300 cursor-pointer`}
+          className={`@container [container-type:inline-size] relative ${aspectClass} rounded-2xl overflow-hidden border border-zinc-800 bg-black flex items-center justify-center transition-all duration-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500`}
           onClick={togglePlayPause}
           role="button"
           tabIndex={0}
@@ -359,7 +303,6 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
           }}
           aria-label="Klik untuk putar atau jeda pratinjau video animasi subtitle"
         >
-          {/* Looping Sample Video matched to format */}
           <video
             ref={videoRef}
             key={resolvedVideoUrl}
@@ -371,70 +314,71 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
             onTimeUpdate={handleTimeUpdate}
             onLoadedMetadata={handleLoadedMetadata}
             onError={handleVideoError}
-            className={`w-full h-full ${
-              fitMode === 'contain' ? 'object-contain' : 'object-cover'
-            } bg-black select-none pointer-events-none transition-all duration-200`}
+            className="w-full h-full object-contain bg-black select-none pointer-events-none transition-all duration-200"
           />
 
-          {/* Cinematic Vignette / Contrast Layer for Subtitle Readability */}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/40 pointer-events-none" />
+          {/* Loading State while switching preview clip */}
+          {!videoLoaded && !hasVideoError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/80 z-10 pointer-events-none">
+              <span className="text-xs font-mono text-zinc-300">Memuat pratinjau...</span>
+            </div>
+          )}
 
           {/* Fallback Display if Video Fails to Load */}
           {hasVideoError && (
             <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950 p-4 text-center z-10 pointer-events-none">
-              <Film className="w-8 h-8 text-zinc-600 mb-2" />
-              <p className="text-xs font-semibold text-zinc-300">Pratinjau Kanvas Animasi</p>
-              <p className="text-[10px] text-zinc-500 mt-0.5">Mode simulasi subtitle aktif</p>
+              <Film className="w-8 h-8 text-zinc-400 mb-2" />
+              <p className="text-xs font-semibold text-zinc-200">Video pratinjau gagal dimuat</p>
+              <p className="text-xs text-zinc-400 mt-1">Simulasi subtitle tetap aktif</p>
             </div>
           )}
 
-          {/* Subtitle Rendering Overlay */}
           {subtitleStyle === 'none' ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center z-20 pointer-events-none bg-black/40 backdrop-blur-[2px]">
-              <Sparkles className="w-5 h-5 text-zinc-500 mb-1.5" />
-              <p className="text-xs font-bold text-zinc-200">Subtitle Dinonaktifkan</p>
-              <p className="text-[11px] text-zinc-400 mt-0.5 max-w-[180px]">
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center z-20 pointer-events-none bg-black/55">
+              <Type className="w-5 h-5 text-zinc-300 mb-1.5" />
+              <p className="text-xs font-bold text-zinc-100">Subtitle Dinonaktifkan</p>
+              <p className="text-xs text-zinc-300 mt-0.5 max-w-[180px]">
                 Video diproses bersih tanpa teks overlay
               </p>
             </div>
           ) : (
             <LiveSubtitleOverlay
               style={subtitleStyle}
-              text={previewText.trim() || 'KONTEN VIRAL HARI INI'}
+              text={previewText.trim() || activeTranscript.text}
               fontFamily={activeFont}
-              position={subtitlePosition}
+              position="bottom"
               currentTime={currentTime}
               duration={duration}
               isPlaying={isPlaying}
               aspectRatio={aspectRatio}
               framingMode={framingMode}
+              gamingLayout={gamingLayout}
               fontSizeScale={fontSizeScale}
             />
           )}
 
           {/* Pause overlay icon when paused */}
           {!isPlaying && (
-            <div className="absolute inset-0 bg-black/40 flex items-center justify-center z-25 pointer-events-none backdrop-blur-[1px]">
-              <div className="w-12 h-12 rounded-full bg-violet-600/90 text-white flex items-center justify-center shadow-xl ring-4 ring-white/10 transform scale-100 transition-transform">
+            <div className="absolute inset-0 bg-black/40 flex items-center justify-center z-25 pointer-events-none">
+              <div className="w-12 h-12 rounded-full bg-violet-600/90 text-white flex items-center justify-center ring-4 ring-white/15">
                 <Play className="w-5 h-5 fill-white ml-0.5" />
               </div>
             </div>
           )}
         </div>
 
-        {/* Bottom Playback Controls Bar */}
-        <div className="w-full max-w-md mt-3 pt-2 flex items-center gap-2 z-30">
+        <div className="w-full max-w-md pt-1 flex flex-wrap sm:flex-nowrap items-center justify-center gap-2">
           {/* Play/Pause Button */}
           <button
             type="button"
             onClick={togglePlayPause}
             aria-label={isPlaying ? 'Jeda video' : 'Putar video'}
-            className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/80 flex items-center justify-center cursor-pointer transition-colors shrink-0 shadow-sm"
+            className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/80 flex items-center justify-center cursor-pointer transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             {isPlaying ? (
-              <Pause className="w-3.5 h-3.5 fill-current" />
+              <Pause className="w-4 h-4 fill-current" />
             ) : (
-              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              <Play className="w-4 h-4 fill-current ml-0.5" />
             )}
           </button>
 
@@ -443,9 +387,9 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
             type="button"
             onClick={handleReset}
             aria-label="Ulang dari awal"
-            className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/80 flex items-center justify-center cursor-pointer transition-colors shrink-0 shadow-sm"
+            className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/80 flex items-center justify-center cursor-pointer transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-4 h-4" />
           </button>
 
           {/* Sound Toggle (Mute / Unmute) */}
@@ -453,29 +397,28 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
             type="button"
             onClick={toggleMute}
             aria-label={isMuted ? 'Nyalakan audio video' : 'Bisukan audio video'}
-            className={`h-8 px-2.5 rounded-lg border flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 text-xs font-semibold shadow-sm ${
+            className={`min-h-[44px] px-3 rounded-lg border flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
               !isMuted
-                ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300 hover:bg-emerald-900/90 ring-1 ring-emerald-500/30'
-                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border-zinc-700/80'
+                ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 hover:bg-emerald-900/90'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border-zinc-700/80'
             }`}
             title={isMuted ? 'Nyalakan Suara Pembicara (Audio Asli)' : 'Bisukan Suara'}
           >
             {isMuted ? (
               <>
-                <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
+                <VolumeX className="w-4 h-4 text-zinc-400" />
                 <span className="hidden sm:inline">Mute</span>
               </>
             ) : (
               <>
-                <Volume2 className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+                <Volume2 className="w-4 h-4 text-emerald-400" />
                 <span className="hidden sm:inline">Suara Nyala</span>
               </>
             )}
           </button>
 
-          {/* Scrubber Progress Bar */}
-          <div className="flex-1 flex items-center gap-2">
-            <span className="text-[10px] font-mono text-zinc-400 w-8 text-right shrink-0">
+          <div className="basis-full sm:basis-auto sm:flex-1 flex items-center gap-2.5 min-w-0 min-h-[44px]">
+            <span className="text-xs font-mono text-zinc-400 w-10 text-right shrink-0">
               {currentTime.toFixed(1)}s
             </span>
             <input
@@ -492,9 +435,9 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
                 }
               }}
               aria-label="Timeline seekbar video animasi"
-              className="w-full accent-violet-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              className="w-full accent-violet-500 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             />
-            <span className="text-[10px] font-mono text-zinc-400 w-8 shrink-0">
+            <span className="text-xs font-mono text-zinc-400 w-10 shrink-0">
               {duration.toFixed(1)}s
             </span>
           </div>
@@ -504,10 +447,10 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
       {/* Input Ubah Teks Pratinjau Cepat + Saran Hook */}
       {subtitleStyle !== 'none' && (
         <div className="space-y-2 px-0.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <label
               htmlFor="preview-subtitle-input"
-              className="text-xs sm:text-sm font-semibold text-zinc-300 shrink-0 flex items-center gap-1.5 cursor-pointer"
+              className="text-xs sm:text-sm font-semibold text-zinc-200 shrink-0 flex items-center gap-1.5 cursor-pointer"
             >
               <Type className="w-3.5 h-3.5 text-cyan-400" />
               <span>Teks Pratinjau:</span>
@@ -518,30 +461,31 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
               value={previewText}
               onChange={(e) => onPreviewTextChange(e.target.value)}
               placeholder="Ketik teks untuk melihat animasinya..."
-              className="h-9 px-3 text-xs sm:text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 placeholder-zinc-500 focus-visible:outline-none focus-visible:border-violet-500 w-full font-medium shadow-inner"
+              className="min-h-[44px] px-3 text-xs sm:text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 placeholder-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:border-violet-500 w-full font-medium"
             />
           </div>
 
           {/* Quick Hook Suggestions Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-            <span className="text-[11px] text-zinc-500 shrink-0">Pilihan Teks:</span>
-            {/* Real speech transcript pill */}
-            <button
-              type="button"
-              onClick={() => {
-                onPreviewTextChange(ILLUSTRATION_TRANSCRIPT_TEXT);
-                handleReset();
-              }}
-              className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1 ${
-                isSpeechTranscript
-                  ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 font-bold shadow-sm'
-                  : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:text-emerald-300 hover:border-emerald-700/60'
-              }`}
-              title="Gunakan transkrip asli omongan pembicara di video"
-            >
-              <Mic className="w-3 h-3 text-emerald-400" />
-              <span>🎙️ Transkrip Asli Video</span>
-            </button>
+            <span className="text-xs text-zinc-400 shrink-0">Pilihan Teks:</span>
+            {supportsSyncedTranscript && (
+              <button
+                type="button"
+                onClick={() => {
+                  onPreviewTextChange(activeTranscript.text);
+                  handleReset();
+                }}
+                className={`min-h-[44px] text-xs px-3 py-2 rounded-lg border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                  isSpeechTranscript
+                    ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 font-bold'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-emerald-300 hover:border-emerald-700/60'
+                }`}
+                title="Gunakan transkrip asli omongan pembicara di video"
+              >
+                <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Transkrip Asli Video</span>
+              </button>
+            )}
 
             {QUICK_HOOK_SUGGESTIONS.map((hook) => (
               <button
@@ -551,10 +495,10 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
                   onPreviewTextChange(hook);
                   handleReset();
                 }}
-                className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[44px] text-xs px-3 py-2 rounded-lg border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                   previewText === hook
-                    ? 'bg-violet-950/60 border-violet-600 text-violet-200 font-semibold'
-                    : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                    ? 'bg-violet-950/60 border-violet-500 text-violet-100 font-semibold'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700'
                 }`}
               >
                 {hook}

@@ -45,6 +45,19 @@ from shorts_generator.job_manager import (
     job_manager,
     mask_sensitive_keys,
 )
+from shorts_generator.local.motion_subtitles import MOTION_PRESETS
+from shorts_generator.pipeline import ANALYSIS_FILENAME, analyze_shorts, load_analysis, render_analyzed_shorts
+
+# Accepted subtitle_style values; anything else falls back to "karaoke".
+VALID_SUBTITLE_STYLES = (
+    "karaoke", "kinetic", "classic", "none",
+    "hormozi", "tiktok_punch", "devon_bold", "vox_box", "ali_abdaal",
+    "aesthetic", "mrbeast", "karaoke_bounce", "cyber_neon", "retro_synth",
+    "luxury_gold", "gaming_rage", "clean_bottom_bar", "comic_pow",
+    "nas_daily", "netflix_sub", "matrix_hacker", "dan_koe", "fire_flame", "pastel_vlog",
+    "brat_lime", "dymo_tape", "luxury_serif", "sticker_pop", "amber_terminal", "capcut_glow",
+    "hormozi_emerald", "hormozi_fire", "vox_cinema", "ali_cyan", "aesthetic_warm", "mrbeast_yellow",
+) + tuple(MOTION_PRESETS)
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 
@@ -173,6 +186,64 @@ class SessionGate:
 session_gate = SessionGate()
 
 
+def _delete_session_dir(folder_name: str, target_dir: Path) -> Tuple[bool, Optional[str], int]:
+    """Delete a session folder unless a job or editor is using it. Returns (ok, error, http_status)."""
+    active_job = job_manager.get_active_job()
+    if active_job and getattr(active_job, "session_folder", None) == folder_name:
+        return False, "Sesi tidak dapat dihapus karena proses generasi sedang berjalan pada sesi ini.", 409
+
+    # Atomically blocks new editors from starting while we delete
+    gate_ok, gate_err = session_gate.acquire_deletion_gate(folder_name)
+    if not gate_ok:
+        return False, gate_err, 409
+
+    session_lock = get_session_lock(folder_name)
+    if not session_lock.acquire(blocking=False):
+        session_gate.release_deletion_gate(folder_name)
+        return False, "Sesi tidak dapat dihapus karena sedang dalam proses edit atau render editorial.", 409
+
+    try:
+        if target_dir.is_dir():
+            shutil.rmtree(target_dir)
+        else:
+            target_dir.unlink()
+        session_gate.purge_session(folder_name)
+        return True, None, 200
+    except Exception as e:
+        return False, f"Gagal menghapus sesi: {e}", 500
+    finally:
+        session_lock.release()
+        session_gate.release_deletion_gate(folder_name)
+
+
+def _sweep_stale_analysis_sessions() -> int:
+    """Delete analyzed sessions with no rendered clips once they outlive ANALYSIS_TTL_SECONDS."""
+    now = time.time()
+    removed = 0
+    for sdir in OUTPUT_DIR.iterdir():
+        if not sdir.is_dir() or sdir.name.startswith((".", "_")):
+            continue
+        analysis_file = sdir / ANALYSIS_FILENAME
+        try:
+            if not analysis_file.is_file() or now - analysis_file.stat().st_mtime < cfg.ANALYSIS_TTL_SECONDS:
+                continue
+            if any(sdir.glob("short_*.mp4")):
+                continue
+        except OSError:
+            continue
+        ok, _, _ = _delete_session_dir(sdir.name, sdir)
+        removed += int(ok)
+    return removed
+
+
+try:
+    _swept = _sweep_stale_analysis_sessions()
+    if _swept > 0:
+        print(f"[boot] Hapus {_swept} sesi analisis kedaluwarsa yang tidak pernah dirender.", flush=True)
+except Exception:
+    pass
+
+
 def _persist_job_metadata(job_ctx: JobContext, extra: Optional[Dict[str, Any]] = None) -> None:
     """Atomically commit current job metadata to session folder under session lock."""
     session_folder = getattr(job_ctx, "session_folder", None)
@@ -297,6 +368,14 @@ def verify_rendered_video(
         cap.release()
 
 
+def latest_job_file(session_dir: Path) -> Optional[Path]:
+    """Newest job_*.json in a session folder; a session can hold several jobs."""
+    files = [p for p in session_dir.glob("job_*.json") if p.is_file()]
+    if not files:
+        return None
+    return max(files, key=lambda p: (p.stat().st_mtime, p.name))
+
+
 def resolve_session_source(session_folder: str) -> Tuple[Optional[str], Optional[dict], Optional[str]]:
     """Resolve the source video path and metadata for a given session folder.
 
@@ -317,10 +396,10 @@ def resolve_session_source(session_folder: str) -> Tuple[Optional[str], Optional
 
     job_data = None
     source_path = None
-    job_jsons = list(target_dir.glob("job_*.json"))
-    if job_jsons:
+    job_file = latest_job_file(target_dir)
+    if job_file:
         try:
-            with open(job_jsons[0], "r", encoding="utf-8") as f:
+            with open(job_file, "r", encoding="utf-8") as f:
                 job_data = json.load(f)
         except Exception:
             pass
@@ -479,27 +558,60 @@ def run_generation_job(job_id: str, params: Dict[str, Any]):
             jobs[job_id] = job_ctx.to_dict()
             _persist_job_metadata(job_ctx)
 
-            result = generate_shorts(
-                youtube_url=params["url"],
-                num_clips=params.get("num_clips", 3),
-                aspect_ratio=params.get("aspect_ratio", "9:16"),
-                download_format=params.get("format", "720"),
-                language=params.get("language") or None,
-                mode=params.get("mode", "local"),
-                out_dir=str(job_dir),
-                config=params.get("config"),
-                job_ctx=job_ctx,
-                framing_mode=params.get("framing_mode", "podcast"),
-                subtitle_style=params.get("subtitle_style", "karaoke"),
-                gaming_preset=params.get("gaming_preset", "discord_top_cam_bottom_right"),
-                gaming_custom_box=params.get("gaming_custom_box"),
-                gaming_layout=params.get("gaming_layout"),
-                auto_delete_source_video=params.get("auto_delete_source_video"),
-                font_family=params.get("font_family"),
-                cookies_path=params.get("cookies_path"),
-                enable_sfx=bool(params.get("enable_sfx", True)),
-                remove_silence=bool(params.get("remove_silence", False)),
-            )
+            if params.get("analyze_only"):
+                analysis = analyze_shorts(
+                    youtube_url=params["url"],
+                    num_clips=params.get("num_clips", 3),
+                    download_format=params.get("format", "1080"),
+                    language=params.get("language") or None,
+                    out_dir=str(job_dir),
+                    config=params.get("config"),
+                    job_ctx=job_ctx,
+                    framing_mode=params.get("framing_mode", "podcast"),
+                    cookies_path=params.get("cookies_path"),
+                )
+                job_ctx.transition_to(JobStatus.ANALYZED, stage="analyzed", progress=100, result=analysis)
+                return
+
+            if params.get("highlight_indexes") is not None:
+                result = render_analyzed_shorts(
+                    out_dir=str(job_dir),
+                    highlight_indexes=params["highlight_indexes"],
+                    aspect_ratio=params.get("aspect_ratio", "9:16"),
+                    config=params.get("config"),
+                    job_ctx=job_ctx,
+                    framing_mode=params.get("framing_mode", "podcast"),
+                    subtitle_style=params.get("subtitle_style", "karaoke"),
+                    gaming_preset=params.get("gaming_preset", "auto"),
+                    gaming_custom_box=params.get("gaming_custom_box"),
+                    auto_delete_source_video=params.get("auto_delete_source_video"),
+                    font_family=params.get("font_family"),
+                    gaming_layout=params.get("gaming_layout"),
+                    enable_sfx=bool(params.get("enable_sfx", True)),
+                    remove_silence=bool(params.get("remove_silence", False)),
+                )
+            else:
+                result = generate_shorts(
+                    youtube_url=params["url"],
+                    num_clips=params.get("num_clips", 3),
+                    aspect_ratio=params.get("aspect_ratio", "9:16"),
+                    download_format=params.get("format", "1080"),
+                    language=params.get("language") or None,
+                    mode=params.get("mode", "local"),
+                    out_dir=str(job_dir),
+                    config=params.get("config"),
+                    job_ctx=job_ctx,
+                    framing_mode=params.get("framing_mode", "podcast"),
+                    subtitle_style=params.get("subtitle_style", "karaoke"),
+                    gaming_preset=params.get("gaming_preset", "discord_top_cam_bottom_right"),
+                    gaming_custom_box=params.get("gaming_custom_box"),
+                    gaming_layout=params.get("gaming_layout"),
+                    auto_delete_source_video=params.get("auto_delete_source_video"),
+                    font_family=params.get("font_family"),
+                    cookies_path=params.get("cookies_path"),
+                    enable_sfx=bool(params.get("enable_sfx", True)),
+                    remove_silence=bool(params.get("remove_silence", False)),
+                )
 
             # Normalize clip paths to web-accessible URLs
             target_aspect_ratio = params.get("aspect_ratio", "9:16")
@@ -693,11 +805,28 @@ FRONTEND_DIST = _monorepo_frontend if _monorepo_frontend.exists() else (BASE_DIR
 
 
 @app.route("/")
+@app.route("/landing", strict_slashes=False)
 def index():
-    """Render main web app dashboard (React SPA if built, fallback to classic)."""
+    """Render main web app dashboard (React SPA if built, fallback to classic).
+
+    /landing serves the same SPA; the frontend Root picks the promo page by path.
+    """
     if (FRONTEND_DIST / "index.html").exists():
         return send_from_directory(str(FRONTEND_DIST), "index.html")
     return render_template("index.html")
+
+
+@app.route("/videos/<path:filename>")
+def serve_frontend_videos(filename: str):
+    """Serve built preview videos used by the studio and landing page."""
+    return send_from_directory(str(FRONTEND_DIST / "videos"), filename)
+
+
+@app.route("/favicon.svg", defaults={"filename": "favicon.svg"})
+@app.route("/apple-touch-icon.png", defaults={"filename": "apple-touch-icon.png"})
+def serve_frontend_icon(filename: str):
+    """Serve built icons referenced by the landing page head."""
+    return send_from_directory(str(FRONTEND_DIST), filename)
 
 
 @app.route("/classic")
@@ -1424,9 +1553,68 @@ def update_config():
     return jsonify({"success": True, "message": "Pengaturan & pilihan model berhasil disimpan!"})
 
 
-@app.route("/api/generate", methods=["POST"])
-def api_generate():
-    """Trigger shorts generation in the background with strict input validation and config snapshotting."""
+def _parse_render_options(data: Dict[str, Any]):
+    """Validate render/style options shared by /api/generate and the session render route.
+
+    Returns (options, None) on success or (None, error_response) on failure.
+    """
+    raw_ar = data.get("aspect_ratio", "9:16")
+    if not isinstance(raw_ar, str):
+        return None, (jsonify({"error": "Rasio aspek harus berupa teks."}), 400)
+    aspect_ratio = raw_ar.strip()
+    if aspect_ratio not in ("9:16", "1:1", "16:9"):
+        return None, (jsonify({"error": f"Rasio aspek '{aspect_ratio}' tidak didukung. Pilihan: 9:16, 1:1, 16:9."}), 400)
+
+    raw_framing = data.get("framing_mode", "podcast")
+    if not isinstance(raw_framing, str):
+        return None, (jsonify({"error": "Mode framing harus berupa teks."}), 400)
+    framing_mode = raw_framing.strip().lower()
+    if framing_mode not in ("podcast", "single", "center", "gaming", "dual"):
+        framing_mode = "podcast"
+
+    raw_preset = data.get("gaming_preset", "auto")
+    valid_presets = (
+        "auto", "auto_detect", "clean_2layer", "clean_2layer_cam_top", "clean_2layer_cam_bottom",
+        "clean_2layer_bottom_right", "clean_2layer_bottom_left",
+        "clean_2layer_top_right", "clean_2layer_top_left", "discord_top_cam_bottom_right",
+        "discord_left_cam_top_right", "custom"
+    )
+    if not isinstance(raw_preset, str) or raw_preset.strip().lower() not in valid_presets:
+        gaming_preset = "auto"
+    else:
+        gaming_preset = raw_preset.strip().lower()
+
+    raw_layout = data.get("gaming_layout")
+    gaming_layout = str(raw_layout).strip().lower() if raw_layout in ("cam_top", "cam_bottom") else None
+
+    gaming_custom_box = validate_and_sanitize_gaming_box(data.get("gaming_custom_box"))
+
+    raw_sub = data.get("subtitle_style", "karaoke")
+    if not isinstance(raw_sub, str):
+        return None, (jsonify({"error": "Gaya subtitle harus berupa teks."}), 400)
+    subtitle_style = raw_sub.strip().lower()
+    if subtitle_style not in VALID_SUBTITLE_STYLES:
+        subtitle_style = "karaoke"
+
+    raw_font = data.get("font_family")
+    font_family = str(raw_font).strip() if (raw_font and isinstance(raw_font, str)) else None
+
+    return {
+        "aspect_ratio": aspect_ratio,
+        "framing_mode": framing_mode,
+        "gaming_preset": gaming_preset,
+        "gaming_layout": gaming_layout,
+        "gaming_custom_box": gaming_custom_box,
+        "subtitle_style": subtitle_style,
+        "font_family": font_family,
+    }, None
+
+
+def _start_generation(analyze_only: bool):
+    """Validate a generation request and start its background job.
+
+    With ``analyze_only`` the job stops after highlight ranking so the user can review clips first.
+    """
     cookies_file = None
     if request.is_json:
         data = request.get_json(silent=True)
@@ -1475,61 +1663,23 @@ def api_generate():
     else:
         num_clips = 3
 
-    raw_ar = data.get("aspect_ratio", "9:16")
-    if not isinstance(raw_ar, str):
-        return jsonify({"error": "Rasio aspek harus berupa teks."}), 400
-    aspect_ratio = raw_ar.strip()
-    if aspect_ratio not in ("9:16", "1:1", "16:9"):
-        return jsonify({"error": f"Rasio aspek '{aspect_ratio}' tidak didukung. Pilihan: 9:16, 1:1, 16:9."}), 400
+    render_opts, render_err = _parse_render_options(data)
+    if render_err:
+        return render_err
+    aspect_ratio = render_opts["aspect_ratio"]
+    framing_mode = render_opts["framing_mode"]
+    gaming_preset = render_opts["gaming_preset"]
+    gaming_layout = render_opts["gaming_layout"]
+    gaming_custom_box = render_opts["gaming_custom_box"]
+    subtitle_style = render_opts["subtitle_style"]
+    font_family = render_opts["font_family"]
 
-    raw_framing = data.get("framing_mode", "podcast")
-    if not isinstance(raw_framing, str):
-        return jsonify({"error": "Mode framing harus berupa teks."}), 400
-    framing_mode = raw_framing.strip().lower()
-    if framing_mode not in ("podcast", "single", "center", "gaming", "dual"):
-        framing_mode = "podcast"
-
-    raw_preset = data.get("gaming_preset", "auto")
-    valid_presets = (
-        "auto", "auto_detect", "clean_2layer", "clean_2layer_cam_top", "clean_2layer_cam_bottom",
-        "clean_2layer_bottom_right", "clean_2layer_bottom_left",
-        "clean_2layer_top_right", "clean_2layer_top_left", "discord_top_cam_bottom_right",
-        "discord_left_cam_top_right", "custom"
-    )
-    if not isinstance(raw_preset, str) or raw_preset.strip().lower() not in valid_presets:
-        gaming_preset = "auto"
-    else:
-        gaming_preset = raw_preset.strip().lower()
-
-    raw_layout = data.get("gaming_layout")
-    gaming_layout = str(raw_layout).strip().lower() if raw_layout in ("cam_top", "cam_bottom") else None
-
-    gaming_custom_box = validate_and_sanitize_gaming_box(data.get("gaming_custom_box"))
-
-    raw_sub = data.get("subtitle_style", "karaoke")
-    if not isinstance(raw_sub, str):
-        return jsonify({"error": "Gaya subtitle harus berupa teks."}), 400
-    subtitle_style = raw_sub.strip().lower()
-    valid_sub_styles = (
-        "karaoke", "kinetic", "classic", "none",
-        "hormozi", "tiktok_punch", "devon_bold", "vox_box", "ali_abdaal",
-        "aesthetic", "mrbeast", "karaoke_bounce", "cyber_neon", "retro_synth",
-        "luxury_gold", "gaming_rage", "clean_bottom_bar", "comic_pow",
-        "nas_daily", "netflix_sub", "matrix_hacker", "dan_koe", "fire_flame", "pastel_vlog",
-        "hormozi_emerald", "hormozi_fire", "vox_cinema", "ali_cyan", "aesthetic_warm", "mrbeast_yellow",
-    )
-    if subtitle_style not in valid_sub_styles:
-        subtitle_style = "karaoke"
-
-    raw_font = data.get("font_family")
-    font_family = str(raw_font).strip() if (raw_font and isinstance(raw_font, str)) else None
-
-    raw_fmt = data.get("format", "720")
+    raw_fmt = data.get("format", "1080")
     if not isinstance(raw_fmt, str):
         return jsonify({"error": "Resolusi harus berupa teks."}), 400
     fmt = raw_fmt.strip()
-    if fmt not in ("360", "480", "720", "1080"):
-        return jsonify({"error": f"Resolusi '{fmt}' tidak valid. Pilihan: 360, 480, 720, 1080."}), 400
+    if fmt not in ("360", "480", "720", "1080", "1440", "2160"):
+        return jsonify({"error": f"Resolusi '{fmt}' tidak valid. Pilihan: 360, 480, 720, 1080, 1440, 2160."}), 400
 
     raw_mode = data.get("mode", "local")
     if not isinstance(raw_mode, str):
@@ -1537,6 +1687,9 @@ def api_generate():
     mode = raw_mode.strip().lower()
     if mode not in ("local", "api"):
         return jsonify({"error": f"Mode '{mode}' tidak valid. Pilihan: local, api."}), 400
+
+    if analyze_only and mode != "local":
+        return jsonify({"error": "Review sebelum render hanya mendukung Local Engine."}), 400
 
     if mode == "api" and framing_mode == "gaming":
         return jsonify({"error": "Mode Cloud API (MuAPI) belum mendukung layout Gaming Facecam. Silakan gunakan Local Engine untuk fitur ini."}), 400
@@ -1632,6 +1785,7 @@ def api_generate():
             "cookies_path": cookies_temp_path,
             "enable_sfx": bool(data.get("enable_sfx", True)),
             "remove_silence": bool(data.get("remove_silence", False)),
+            "analyze_only": analyze_only,
         }
         try:
             job_ctx = job_manager.admit_job(
@@ -1658,6 +1812,114 @@ def api_generate():
     thread.start()
 
     return jsonify({"job_id": job_id, "status": "started"})
+
+
+@app.route("/api/generate", methods=["POST"])
+def api_generate():
+    """Trigger shorts generation in the background."""
+    return _start_generation(analyze_only=False)
+
+
+@app.route("/api/analyze", methods=["POST"])
+def api_analyze():
+    """Download, transcribe and rank highlights without rendering, so the user can review them."""
+    return _start_generation(analyze_only=True)
+
+
+@app.route("/api/sessions/<folder_name>/render", methods=["POST"])
+def api_render_session(folder_name: str):
+    """Render the highlights the user picked from an analyzed session, reusing its source and transcript."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    folder_name = folder_name.strip()
+    if not folder_name or ".." in folder_name or "/" in folder_name or "\\" in folder_name:
+        return jsonify({"error": "Folder sesi tidak valid."}), 400
+    session_dir = (OUTPUT_DIR / folder_name).resolve()
+    try:
+        session_dir.relative_to(OUTPUT_DIR.resolve())
+    except ValueError:
+        return jsonify({"error": "Folder sesi tidak ditemukan atau akses ditolak."}), 404
+    if not session_dir.is_dir() or session_dir == OUTPUT_DIR.resolve():
+        return jsonify({"error": "Folder sesi tidak ditemukan atau akses ditolak."}), 404
+
+    try:
+        analysis = load_analysis(str(session_dir))
+    except (OSError, ValueError):
+        return jsonify({"error": "Sesi ini belum dianalisis."}), 404
+    if not os.path.isfile(analysis.get("source_path") or ""):
+        return jsonify({"error": "Video sumber sesi ini sudah dihapus. Analisis ulang video untuk merender."}), 410
+
+    indexes = data.get("highlight_indexes")
+    total = len(analysis.get("highlights", []))
+    if (
+        not isinstance(indexes, list)
+        or not 1 <= len(indexes) <= 10
+        or any(isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < total for i in indexes)
+        or len(set(indexes)) != len(indexes)
+    ):
+        return jsonify({"error": f"highlight_indexes harus berisi 1-10 indeks unik antara 0 dan {total - 1}."}), 400
+
+    render_opts, render_err = _parse_render_options(data)
+    if render_err:
+        return render_err
+
+    auto_delete = data.get("auto_delete_source_video")
+    if auto_delete is None:
+        auto_delete = bool(getattr(cfg, "AUTO_DELETE_SOURCE_VIDEO", True))
+    elif not isinstance(auto_delete, bool):
+        return jsonify({"error": "auto_delete_source_video harus berupa boolean."}), 400
+
+    url = analysis.get("url") or ""
+    job_params = {
+        "session_folder": folder_name,
+        "num_clips": len(indexes),
+        "highlight_indexes": indexes,
+        **render_opts,
+        "format": analysis.get("download_format", "1080"),
+        "language": analysis.get("language"),
+        "mode": "local",
+        "config": {"auto_delete_source_video": auto_delete},
+        "auto_delete_source_video": auto_delete,
+        "cookies_path": None,
+        "enable_sfx": bool(data.get("enable_sfx", True)),
+        "remove_silence": bool(data.get("remove_silence", False)),
+    }
+
+    with job_manager._admission_lock:
+        active_job = get_active_job()
+        if active_job:
+            return jsonify({
+                "error": f"Sedang ada proses generasi yang aktif (Job ID: {active_job['job_id']}). Harap tunggu hingga selesai atau batalkan pekerjaan tersebut."
+            }), 409
+
+        job_id = str(uuid.uuid4())[:8]
+        try:
+            job_ctx = job_manager.admit_job(
+                job_id=job_id,
+                url=url,
+                params=job_params,
+                timeout_seconds=getattr(cfg, "JOB_TIMEOUT_SECONDS", 1800.0),
+            )
+        except JobConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        job_ctx.session_folder = folder_name
+        jobs[job_id] = job_ctx.to_dict()
+        try:
+            _persist_job_metadata(job_ctx)
+        except Exception:
+            pass
+
+    thread = threading.Thread(
+        target=run_generation_job,
+        args=(job_id, {"url": url, **job_params}),
+        daemon=True,
+    )
+    job_ctx.worker_thread = thread
+    thread.start()
+
+    return jsonify({"job_id": job_id, "status": "started", "session_folder": folder_name})
 
 
 @app.route("/api/jobs/<job_id>/cancel", methods=["POST"])
@@ -1741,7 +2003,7 @@ def get_job(job_id: str):
                     "job_id": job_id,
                     "status": disk_status,
                     "stage": disk_stage,
-                    "progress": 100 if disk_status in (JobStatus.COMPLETED, JobStatus.PARTIAL, JobStatus.FAILED) else 0,
+                    "progress": 100 if disk_status in (JobStatus.COMPLETED, JobStatus.PARTIAL, JobStatus.FAILED, JobStatus.ANALYZED) else 0,
                     "logs": formatted_logs,
                     "result": data.get("result"),
                     "error": data.get("error"),
@@ -1759,7 +2021,13 @@ def get_job(job_id: str):
 @app.route("/api/history", methods=["GET"])
 def get_history():
     """List all available generated shorts grouped by generation sessions."""
+    try:
+        _sweep_stale_analysis_sessions()
+    except Exception:
+        pass
+
     sessions: List[Dict[str, Any]] = []
+    pending_reviews: List[Dict[str, Any]] = []
     flat_items: List[Dict[str, Any]] = []
     seen_files = set()
 
@@ -1767,11 +2035,11 @@ def get_history():
     subdirs = [p for p in OUTPUT_DIR.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))]
     for sdir in sorted(subdirs, key=os.path.getmtime, reverse=True):
         folder_name = sdir.name
-        job_json_files = list(sdir.glob("job_*.json"))
+        latest_job = latest_job_file(sdir)
         session_meta: Dict[str, Any] = {}
-        if job_json_files:
+        if latest_job:
             try:
-                with open(job_json_files[0], "r", encoding="utf-8") as f:
+                with open(latest_job, "r", encoding="utf-8") as f:
                     session_meta = json.load(f)
             except Exception:
                 pass
@@ -1885,6 +2153,22 @@ def get_history():
                 "shorts": session_shorts,
                 "is_legacy": False,
             })
+        elif (sdir / ANALYSIS_FILENAME).is_file() and session_meta.get("status") not in JobStatus.ACTIVE_STATUSES:
+            # Analyzed but never rendered: the user can still pick clips from it.
+            try:
+                analysis = load_analysis(str(sdir))
+                analyzed_at = (sdir / ANALYSIS_FILENAME).stat().st_mtime
+                if os.path.isfile(analysis.get("source_path") or ""):
+                    pending_reviews.append({
+                        "folder_name": folder_name,
+                        "job_id": session_meta.get("job_id"),
+                        "url": analysis.get("url", ""),
+                        "created_at": datetime.fromtimestamp(analyzed_at).strftime("%d %b %Y, %H:%M"),
+                        "expires_at": datetime.fromtimestamp(analyzed_at + cfg.ANALYSIS_TTL_SECONDS).strftime("%d %b %Y, %H:%M"),
+                        "highlight_count": len(analysis.get("highlights", [])),
+                    })
+            except (OSError, ValueError):
+                pass
 
     # 2. Check legacy items in root OUTPUT_DIR
     legacy_jobs = list(OUTPUT_DIR.glob("job_*.json"))
@@ -1970,8 +2254,54 @@ def get_history():
 
     return jsonify({
         "sessions": sessions,
+        "pending_reviews": pending_reviews,
         "history": flat_items,
         "total_videos": len(flat_items),
+    })
+
+
+def _transcript_excerpt(segments: List[Dict[str, Any]], start: float, end: float, limit: int = 240) -> str:
+    """Join the transcript text overlapping [start, end], cut to ``limit`` characters."""
+    text = " ".join(
+        str(s.get("text", "")).strip()
+        for s in segments
+        if isinstance(s, dict) and s.get("end", 0) > start and s.get("start", 0) < end
+    ).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+@app.route("/api/sessions/<folder_name>/analysis", methods=["GET"])
+def get_session_analysis(folder_name: str):
+    """Return the ranked highlight candidates of an analyzed session for the review screen."""
+    folder_name = folder_name.strip()
+    if not folder_name or ".." in folder_name or "/" in folder_name or "\\" in folder_name:
+        return jsonify({"error": "Folder sesi tidak valid."}), 400
+    session_dir = (OUTPUT_DIR / folder_name).resolve()
+    try:
+        session_dir.relative_to(OUTPUT_DIR.resolve())
+    except ValueError:
+        return jsonify({"error": "Folder sesi tidak ditemukan atau akses ditolak."}), 404
+    try:
+        analysis = load_analysis(str(session_dir))
+    except (OSError, ValueError):
+        return jsonify({"error": "Sesi ini belum dianalisis."}), 404
+
+    segments = (analysis.get("transcript") or {}).get("segments", [])
+    highlights = [
+        {
+            **h,
+            "index": i,
+            "excerpt": _transcript_excerpt(segments, float(h.get("start_time", 0)), float(h.get("end_time", 0))),
+        }
+        for i, h in enumerate(analysis.get("highlights", []))
+    ]
+    return jsonify({
+        "folder_name": folder_name,
+        "url": analysis.get("url", ""),
+        "num_clips": analysis.get("num_clips"),
+        "duration": (analysis.get("transcript") or {}).get("duration"),
+        "source_available": os.path.isfile(analysis.get("source_path") or ""),
+        "highlights": highlights,
     })
 
 
@@ -2032,40 +2362,10 @@ def delete_session(folder_name: str):
     if not target_dir.exists():
         return jsonify({"error": "Folder tidak ditemukan"}), 404
 
-    # 1. Check if an active generation job is currently targeting this session
-    active_job = job_manager.get_active_job()
-    if active_job and getattr(active_job, "session_folder", None) == folder_name:
-        return jsonify({
-            "error": "Sesi tidak dapat dihapus karena proses generasi sedang berjalan pada sesi ini."
-        }), 409
-
-    # 2. Acquire session gate for deletion (atomically blocks new editors from starting)
-    gate_ok, gate_err = session_gate.acquire_deletion_gate(folder_name)
-    if not gate_ok:
-        return jsonify({"error": gate_err}), 409
-
-    # 3. Check and hold session lock during deletion
-    session_lock = get_session_lock(folder_name)
-    if not session_lock.acquire(blocking=False):
-        session_gate.release_deletion_gate(folder_name)
-        return jsonify({
-            "error": "Sesi tidak dapat dihapus karena sedang dalam proses edit atau render editorial."
-        }), 409
-
-    try:
-        import shutil
-        if target_dir.is_dir():
-            shutil.rmtree(target_dir)
-        else:
-            target_dir.unlink()
-
-        session_gate.purge_session(folder_name)
-        return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": f"Gagal menghapus sesi: {e}"}), 500
-    finally:
-        session_lock.release()
-        session_gate.release_deletion_gate(folder_name)
+    ok, err, status = _delete_session_dir(folder_name, target_dir)
+    if not ok:
+        return jsonify({"error": err}), status
+    return jsonify({"success": True})
 
 
 @app.route("/api/sessions/<path:folder_name>/zip", methods=["GET"])
@@ -2090,10 +2390,10 @@ def download_session_zip(folder_name: str):
 
     clip_files = []
     # 1. First collect from job metadata if present to ensure proper clip ordering
-    job_jsons = list(target_dir.glob("job_*.json"))
-    if job_jsons:
+    zip_job_file = latest_job_file(target_dir)
+    if zip_job_file:
         try:
-            with open(job_jsons[0], "r", encoding="utf-8") as f:
+            with open(zip_job_file, "r", encoding="utf-8") as f:
                 meta = json.load(f)
             shorts = meta.get("result", {}).get("shorts", [])
             for s in shorts:
@@ -2354,15 +2654,7 @@ def api_edit_clip():
     gaming_custom_box = validate_and_sanitize_gaming_box(data.get("gaming_custom_box"))
 
     raw_sub = data.get("subtitle_style", "karaoke")
-    valid_sub_styles = (
-        "karaoke", "kinetic", "classic", "none",
-        "hormozi", "tiktok_punch", "devon_bold", "vox_box", "ali_abdaal",
-        "aesthetic", "mrbeast", "karaoke_bounce", "cyber_neon", "retro_synth",
-        "luxury_gold", "gaming_rage", "clean_bottom_bar", "comic_pow",
-        "nas_daily", "netflix_sub", "matrix_hacker", "dan_koe", "fire_flame", "pastel_vlog",
-        "hormozi_emerald", "hormozi_fire", "vox_cinema", "ali_cyan", "aesthetic_warm", "mrbeast_yellow",
-    )
-    if not isinstance(raw_sub, str) or raw_sub.strip().lower() not in valid_sub_styles:
+    if not isinstance(raw_sub, str) or raw_sub.strip().lower() not in VALID_SUBTITLE_STYLES:
         subtitle_style = "karaoke"
     else:
         subtitle_style = raw_sub.strip().lower()
@@ -2487,8 +2779,7 @@ def api_edit_clip():
         session_lock = get_session_lock(session_folder)
         with session_lock:
             # Re-read the latest job JSON fresh inside the session lock
-            job_jsons = list(target_dir.glob("job_*.json"))
-            job_file = job_jsons[0] if job_jsons else None
+            job_file = latest_job_file(target_dir)
             tmp_meta = None
 
             updated_clip = {

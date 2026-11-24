@@ -124,41 +124,23 @@ def _start_viewer_signals(
     return _get
 
 
-def _run_local(
+def _analyze_local(
     youtube_url: str,
     num_clips: int,
-    aspect_ratio: str,
     download_format: str,
     language: Optional[str],
-    out_dir: Optional[str] = None,
+    out_dir: str,
     config: Optional[Dict] = None,
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
-    subtitle_style: str = "karaoke",
-    gaming_preset: str = "auto",
-    gaming_custom_box: Optional[Dict] = None,
-    auto_delete_source_video: Optional[bool] = None,
-    font_family: Optional[str] = None,
     cookies_path: Optional[str] = None,
-    gaming_layout: Optional[str] = None,
-    enable_sfx: bool = True,
-    remove_silence: bool = False,
 ) -> Dict:
-    import uuid
-    from datetime import datetime
-    import os
-    from .config import LOCAL_OUTPUT_DIR
-    from .local.clipper import crop_highlights_local
+    """Download, transcribe and rank highlights. Renders nothing."""
     from .local.downloader import download_youtube_local
     from .local.llm import create_llm_callable
     from .local.transcriber import transcribe_local
 
     cfg_dict = config or {}
-    if out_dir is None:
-        session_id = uuid.uuid4().hex[:8]
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_dir = os.path.join(LOCAL_OUTPUT_DIR, f"{timestamp}_{session_id}")
-    os.makedirs(out_dir, exist_ok=True)
 
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
         job_ctx.check_cancellation_or_timeout()
@@ -212,6 +194,31 @@ def _run_local(
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator tidak menemukan segmen kandidat.")
+
+    return {"source_path": source_path, "transcript": transcript, "highlights": all_highlights}
+
+
+def _render_local(
+    source_path: str,
+    transcript: Dict,
+    all_highlights: List[Dict],
+    num_clips: int,
+    aspect_ratio: str,
+    out_dir: str,
+    config: Optional[Dict] = None,
+    job_ctx: Optional[Any] = None,
+    framing_mode: str = "podcast",
+    subtitle_style: str = "karaoke",
+    gaming_preset: str = "auto",
+    gaming_custom_box: Optional[Dict] = None,
+    auto_delete_source_video: Optional[bool] = None,
+    font_family: Optional[str] = None,
+    gaming_layout: Optional[str] = None,
+    enable_sfx: bool = True,
+    remove_silence: bool = False,
+) -> Dict:
+    """Crop the top highlights from an already-analyzed source, then clean up."""
+    from .local.clipper import crop_highlights_local
 
     top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
     log_job_message(f"[pipeline/local] cropping {len(top)} of {len(all_highlights)} candidates into {out_dir}", job_ctx=job_ctx)
@@ -280,6 +287,184 @@ def _run_local(
     }
 
 
+def _run_local(
+    youtube_url: str,
+    num_clips: int,
+    aspect_ratio: str,
+    download_format: str,
+    language: Optional[str],
+    out_dir: Optional[str] = None,
+    config: Optional[Dict] = None,
+    job_ctx: Optional[Any] = None,
+    framing_mode: str = "podcast",
+    subtitle_style: str = "karaoke",
+    gaming_preset: str = "auto",
+    gaming_custom_box: Optional[Dict] = None,
+    auto_delete_source_video: Optional[bool] = None,
+    font_family: Optional[str] = None,
+    cookies_path: Optional[str] = None,
+    gaming_layout: Optional[str] = None,
+    enable_sfx: bool = True,
+    remove_silence: bool = False,
+) -> Dict:
+    import uuid
+    from datetime import datetime
+    import os
+    from .config import LOCAL_OUTPUT_DIR
+    from .local import clipper  # noqa: F401  # Fail before the download if render deps are missing.
+
+    if out_dir is None:
+        session_id = uuid.uuid4().hex[:8]
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = os.path.join(LOCAL_OUTPUT_DIR, f"{timestamp}_{session_id}")
+    os.makedirs(out_dir, exist_ok=True)
+
+    analysis = _analyze_local(
+        youtube_url,
+        num_clips,
+        download_format,
+        language,
+        out_dir,
+        config=config,
+        job_ctx=job_ctx,
+        framing_mode=framing_mode,
+        cookies_path=cookies_path,
+    )
+    return _render_local(
+        analysis["source_path"],
+        analysis["transcript"],
+        analysis["highlights"],
+        num_clips,
+        aspect_ratio,
+        out_dir,
+        config=config,
+        job_ctx=job_ctx,
+        framing_mode=framing_mode,
+        subtitle_style=subtitle_style,
+        gaming_preset=gaming_preset,
+        gaming_custom_box=gaming_custom_box,
+        auto_delete_source_video=auto_delete_source_video,
+        font_family=font_family,
+        gaming_layout=gaming_layout,
+        enable_sfx=enable_sfx,
+        remove_silence=remove_silence,
+    )
+
+
+ANALYSIS_FILENAME = "analysis.json"
+
+
+def analyze_shorts(
+    youtube_url: str,
+    num_clips: int,
+    download_format: str,
+    language: Optional[str],
+    out_dir: str,
+    config: Optional[Dict] = None,
+    job_ctx: Optional[Any] = None,
+    framing_mode: str = "podcast",
+    cookies_path: Optional[str] = None,
+) -> Dict:
+    """Run the local pipeline up to highlight ranking and persist it for a later render.
+
+    Writes ``analysis.json`` into ``out_dir`` and returns a light summary (no transcript).
+    """
+    import json
+    import os
+
+    os.makedirs(out_dir, exist_ok=True)
+    analysis = _analyze_local(
+        youtube_url,
+        num_clips,
+        download_format,
+        language,
+        out_dir,
+        config=config,
+        job_ctx=job_ctx,
+        framing_mode=framing_mode,
+        cookies_path=cookies_path,
+    )
+    source_path = os.path.abspath(analysis["source_path"])
+    payload = {
+        "version": 1,
+        "url": youtube_url,
+        "source_path": source_path,
+        "language": language,
+        "framing_mode": framing_mode,
+        "download_format": download_format,
+        "num_clips": num_clips,
+        "transcript": analysis["transcript"],
+        "highlights": analysis["highlights"],
+    }
+    final_path = os.path.join(out_dir, ANALYSIS_FILENAME)
+    tmp_path = final_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp_path, final_path)
+
+    return {
+        "mode": "local",
+        "source_video_url": source_path,
+        "highlights": analysis["highlights"],
+        "analysis_file": ANALYSIS_FILENAME,
+    }
+
+
+def load_analysis(out_dir: str) -> Dict:
+    """Read ``analysis.json`` written by ``analyze_shorts``. Raises FileNotFoundError if absent."""
+    import json
+    import os
+
+    with open(os.path.join(out_dir, ANALYSIS_FILENAME), "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def render_analyzed_shorts(
+    out_dir: str,
+    highlight_indexes: List[int],
+    aspect_ratio: str,
+    config: Optional[Dict] = None,
+    job_ctx: Optional[Any] = None,
+    framing_mode: str = "podcast",
+    subtitle_style: str = "karaoke",
+    gaming_preset: str = "auto",
+    gaming_custom_box: Optional[Dict] = None,
+    auto_delete_source_video: Optional[bool] = None,
+    font_family: Optional[str] = None,
+    gaming_layout: Optional[str] = None,
+    enable_sfx: bool = True,
+    remove_silence: bool = False,
+) -> Dict:
+    """Render the picked highlights of a prior ``analyze_shorts`` run. No download or transcription."""
+    import os
+
+    analysis = load_analysis(out_dir)
+    source_path = analysis["source_path"]
+    if not os.path.isfile(source_path):
+        raise RuntimeError("Video sumber sesi ini sudah dihapus. Analisis ulang video untuk merender.")
+
+    picked = [analysis["highlights"][i] for i in highlight_indexes]
+    return _render_local(
+        source_path,
+        analysis["transcript"],
+        picked,
+        len(picked),
+        aspect_ratio,
+        out_dir,
+        config=config,
+        job_ctx=job_ctx,
+        framing_mode=framing_mode,
+        subtitle_style=subtitle_style,
+        gaming_preset=gaming_preset,
+        gaming_custom_box=gaming_custom_box,
+        auto_delete_source_video=auto_delete_source_video,
+        font_family=font_family,
+        gaming_layout=gaming_layout,
+        enable_sfx=enable_sfx,
+        remove_silence=remove_silence,
+    )
+
+
 def _run_api(
     youtube_url: str,
     num_clips: int,
@@ -346,7 +531,7 @@ def generate_shorts(
     youtube_url: str,
     num_clips: int = 3,
     aspect_ratio: str = "9:16",
-    download_format: str = "720",
+    download_format: str = "1080",
     language: Optional[str] = None,
     mode: str = "api",
     out_dir: Optional[str] = None,
@@ -369,7 +554,7 @@ def generate_shorts(
         youtube_url: source URL.
         num_clips: how many shorts to render.
         aspect_ratio: e.g. "9:16", "1:1".
-        download_format: source resolution ("360" / "480" / "720" / "1080").
+        download_format: source resolution ("360" / "480" / "720" / "1080" / "1440" / "2160").
         language: ISO-639-1 to force Whisper language detection.
         mode: "api" (default, MuAPI) or "local" (yt-dlp + faster-whisper +
             OpenAI or Gemini + ffmpeg).

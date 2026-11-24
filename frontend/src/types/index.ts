@@ -47,6 +47,12 @@ export type TextPresetId =
   | 'sticker_pop'
   | 'amber_terminal'
   | 'capcut_glow'
+  // Motion presets: per-word animated ASS (backend motion_subtitles.py)
+  | 'pop_highlight'
+  | 'neon_pulse'
+  | 'block_3d'
+  | 'big_word'
+  | 'editorial_mix'
   // Legacy aliases for backward compatibility
   | 'hormozi_emerald'
   | 'hormozi_fire'
@@ -136,10 +142,55 @@ export interface HistorySession {
   is_legacy?: boolean;
 }
 
+/** A session analyzed but not rendered yet; the user can still pick its clips. */
+export interface PendingReview {
+  folder_name: string;
+  job_id?: string | null;
+  url: string;
+  created_at: string;
+  expires_at: string;
+  highlight_count: number;
+}
+
 export interface HistoryResponse {
   sessions: HistorySession[];
+  pending_reviews: PendingReview[];
   history: HistoryShort[];
   total_videos: number;
+}
+
+export interface ReviewHighlight {
+  /** Position in the analysis; the render endpoint takes these. */
+  index: number;
+  title?: string;
+  hook_sentence?: string;
+  score?: number;
+  score_breakdown?: ScoreBreakdown | null;
+  start_time: number;
+  end_time: number;
+  excerpt: string;
+}
+
+export interface SessionAnalysis {
+  folder_name: string;
+  url: string;
+  num_clips: number | null;
+  duration: number | null;
+  source_available: boolean;
+  highlights: ReviewHighlight[];
+}
+
+export interface RenderSessionPayload {
+  highlight_indexes: number[];
+  aspect_ratio: string;
+  framing_mode: FramingMode;
+  subtitle_style: SubtitleStyle;
+  font_family?: string;
+  gaming_preset?: string;
+  gaming_layout?: GamingLayout;
+  enable_sfx?: boolean;
+  remove_silence?: boolean;
+  auto_delete_source_video?: boolean;
 }
 
 export interface ModelOption {
@@ -266,11 +317,13 @@ export type JobStatusType =
   | 'timeout'
   | 'interrupted'
   | 'canceled'
-  | 'cancelled';
+  | 'cancelled'
+  | 'analyzed';
 
 export interface JobState {
   job_id: string;
   url?: string;
+  session_folder?: string;
   status: JobStatusType;
   stage?: string;
   progress?: number;

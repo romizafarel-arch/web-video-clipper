@@ -7,12 +7,27 @@ import { Badge } from './ui/badge';
 interface HeaderProps {
   config: AppConfig | null;
   historyCount: number;
+  view: 'clipper' | 'studio';
+  studioAvailable: boolean;
+  onChangeView: (view: 'clipper' | 'studio') => void;
   onOpenHistory?: () => void;
   onOpenSettings?: () => void;
 }
 
-export const Header: FC<HeaderProps> = ({ config, historyCount, onOpenHistory, onOpenSettings }) => {
+export const Header: FC<HeaderProps> = ({
+  config,
+  historyCount,
+  view,
+  studioAvailable,
+  onChangeView,
+  onOpenHistory,
+  onOpenSettings,
+}) => {
   const isConnected = Boolean(config?.has_gemini_key || config?.has_openai_key);
+  const stepClass = (active: boolean) =>
+    `flex min-h-[36px] items-center gap-2 rounded-full px-3 sm:px-4 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-40 ${
+      active ? 'bg-violet-500 font-bold text-white' : 'text-slate-400 hover:text-white'
+    }`;
 
   return (
     <header className="header-glow-line sticky top-0 z-40 w-full shrink-0 border-b border-white/[0.08] bg-[#0A0A0F]/85 backdrop-blur-2xl px-4 sm:px-6 md:px-8 py-3 sm:py-3.5">
@@ -25,12 +40,39 @@ export const Header: FC<HeaderProps> = ({ config, historyCount, onOpenHistory, o
             aria-hidden="true"
             width="40"
             height="40"
-            className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl shrink-0 object-contain drop-shadow-[0_0_12px_rgba(139,92,246,0.35)]"
+            className="w-8 h-8 sm:w-10 sm:h-10 min-w-8 rounded-xl shrink-0 object-contain drop-shadow-[0_0_12px_rgba(139,92,246,0.35)]"
           />
-          <span className="font-extrabold text-base sm:text-xl md:text-2xl tracking-tight text-white font-headline truncate">
+          <span className="sr-only sm:not-sr-only font-extrabold text-base sm:text-xl md:text-2xl tracking-tight text-white font-headline truncate">
             Reef Clipper
           </span>
         </div>
+
+        <nav
+          aria-label="Langkah"
+          className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
+        >
+          <button
+            type="button"
+            aria-current={view === 'clipper' ? 'page' : undefined}
+            onClick={() => onChangeView('clipper')}
+            className={stepClass(view === 'clipper')}
+          >
+            <span className="hidden font-mono text-[11px] sm:inline">01</span>
+            <span>
+              Buat<span className="hidden sm:inline"> klip</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-current={view === 'studio' ? 'page' : undefined}
+            disabled={!studioAvailable}
+            onClick={() => onChangeView('studio')}
+            className={stepClass(view === 'studio')}
+          >
+            <span className="hidden font-mono text-[11px] sm:inline">02</span>
+            <span>Studio</span>
+          </button>
+        </nav>
 
         {/* Engine Status & Quick Actions */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">

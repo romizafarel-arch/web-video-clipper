@@ -11,6 +11,8 @@ import type {
   EditClipPayload,
   EditClipResponse,
   ClipTranscriptResponse,
+  RenderSessionPayload,
+  SessionAnalysis,
 } from '../types';
 
 export async function fetchConfig(): Promise<AppConfig> {
@@ -34,7 +36,7 @@ export async function updateConfig(payload: Record<string, unknown>): Promise<{ 
   return data;
 }
 
-export async function submitGenerate(payload: GeneratePayload): Promise<{ job_id: string; message?: string }> {
+async function postJob(path: string, payload: GeneratePayload): Promise<{ job_id: string; message?: string }> {
   let res: Response;
 
   if (payload.cookies_file) {
@@ -43,12 +45,12 @@ export async function submitGenerate(payload: GeneratePayload): Promise<{ job_id
     const { cookies_file: _cookies_file, ...rest } = payload;
     formData.append('data', JSON.stringify(rest));
 
-    res = await fetch('/api/generate', {
+    res = await fetch(path, {
       method: 'POST',
       body: formData,
     });
   } else {
-    res = await fetch('/api/generate', {
+    res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -60,6 +62,44 @@ export async function submitGenerate(payload: GeneratePayload): Promise<{ job_id
     throw new Error(data.error || 'Failed to start generation job');
   }
   return data;
+}
+
+export function submitGenerate(payload: GeneratePayload) {
+  return postJob('/api/generate', payload);
+}
+
+/** Download, transcribe and rank clips without rendering, so the user can review them first. */
+export function submitAnalyze(payload: GeneratePayload) {
+  return postJob('/api/analyze', payload);
+}
+
+export async function fetchSessionAnalysis(folderName: string): Promise<SessionAnalysis> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(folderName)}/analysis`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat hasil analisis sesi.');
+  }
+  return data;
+}
+
+export async function renderSession(
+  folderName: string,
+  payload: RenderSessionPayload
+): Promise<{ job_id: string }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(folderName)}/render`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memulai render klip terpilih.');
+  }
+  return data;
+}
+
+export function getSessionSourceUrl(folderName: string): string {
+  return `/api/session-source/${encodeURIComponent(folderName)}`;
 }
 
 export function getSessionZipDownloadUrl(folderName: string): string {
@@ -104,6 +144,7 @@ export async function fetchHistory(): Promise<HistoryResponse> {
   const data = await res.json();
   return {
     sessions: data.sessions || [],
+    pending_reviews: data.pending_reviews || [],
     history: data.history || [],
     total_videos: data.total_videos ?? (data.history?.length || 0),
   };

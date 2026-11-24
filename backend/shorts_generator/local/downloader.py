@@ -25,14 +25,17 @@ def _import_ytdlp():
 
 
 def _format_for(fmt: str) -> str:
-    """Map our '720' / '1080' shorthand to a yt-dlp format selector."""
+    """Map our '720' / '1080' / '1440' / '2160' shorthand to a yt-dlp format selector."""
     try:
         height = int(fmt)
     except ValueError:
-        height = 720
+        height = 1080
+    # Do not lock bestvideo to [ext=mp4]: YouTube's sharpest high-bitrate streams
+    # at 1080p/1440p/4K are often VP9/AV1 and get merged cleanly into mp4 by ffmpeg.
     return (
-        f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"best[height<={height}][ext=mp4]/best"
+        f"bestvideo[height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={height}]+bestaudio/"
+        f"best[height<={height}]/best"
     )
 
 
@@ -84,7 +87,7 @@ def _resolve_local_path(source: str) -> Optional[str]:
     return None
 
 
-def _existing_download(out_dir: str, video_id: str, fmt: str = "720") -> Optional[str]:
+def _existing_download(out_dir: str, video_id: str, fmt: str = "1080") -> Optional[str]:
     """Return a cached download path matching the requested format if available."""
     search_dirs = [out_dir]
     if LOCAL_OUTPUT_DIR and os.path.exists(LOCAL_OUTPUT_DIR):
@@ -114,7 +117,7 @@ def _existing_download(out_dir: str, video_id: str, fmt: str = "720") -> Optiona
 
 def download_youtube_local(
     video_url: str,
-    fmt: str = "720",
+    fmt: str = "1080",
     out_dir: Optional[str] = None,
     job_ctx: Optional[Any] = None,
     cookies_path: Optional[str] = None,
