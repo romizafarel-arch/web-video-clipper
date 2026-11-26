@@ -588,3 +588,36 @@ body {
 .dual-range:focus-visible::-moz-range-thumb {
   outline: 2px solid #f8fafc;
 }
+
+@keyframes campaign-fade-up {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes campaign-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes campaign-slide-in-right {
+  from { transform: translateX(100%); }
+  to { transform: none; }
+}
+@keyframes campaign-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+@utility anim-fade-up {
+  animation: campaign-fade-up 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  @media (prefers-reduced-motion: reduce) { animation: none; }
+}
+@utility anim-fade-in {
+  animation: campaign-fade-in 200ms ease-out both;
+  @media (prefers-reduced-motion: reduce) { animation: none; }
+}
+@utility anim-slide-in-right {
+  animation: campaign-slide-in-right 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  @media (prefers-reduced-motion: reduce) { animation: none; }
+}
+@utility anim-sheet-up {
+  animation: campaign-sheet-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  @media (prefers-reduced-motion: reduce) { animation: none; }
+}
