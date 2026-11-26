@@ -1,15 +1,15 @@
 import type { FC } from 'react';
 import { CheckCircle2, AlertCircle, Clock, Settings } from 'lucide-react';
-import type { AppConfig } from '../types';
+import type { AppConfig, AppViewMode } from '../types';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 
 interface HeaderProps {
   config: AppConfig | null;
   historyCount: number;
-  view: 'clipper' | 'studio';
+  view: AppViewMode;
   studioAvailable: boolean;
-  onChangeView: (view: 'clipper' | 'studio') => void;
+  onChangeView: (view: AppViewMode) => void;
   onOpenHistory?: () => void;
   onOpenSettings?: () => void;
 }
@@ -25,8 +25,8 @@ export const Header: FC<HeaderProps> = ({
 }) => {
   const isConnected = Boolean(config?.has_gemini_key || config?.has_openai_key);
   const stepClass = (active: boolean) =>
-    `flex min-h-[36px] items-center gap-2 rounded-full px-3 sm:px-4 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-40 ${
-      active ? 'bg-violet-500 font-bold text-white' : 'text-slate-400 hover:text-white'
+    `flex min-h-[44px] items-center gap-1.5 sm:gap-2 rounded-full px-2.5 sm:px-4 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-40 ${
+      active ? 'bg-violet-600 font-bold text-white' : 'text-zinc-300 hover:text-white'
     }`;
 
   return (
@@ -49,15 +49,24 @@ export const Header: FC<HeaderProps> = ({
 
         <nav
           aria-label="Langkah"
-          className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
+          className="flex items-center gap-1 sm:gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
         >
+          <button
+            type="button"
+            aria-current={view === 'campaigns' ? 'page' : undefined}
+            onClick={() => onChangeView('campaigns')}
+            className={stepClass(view === 'campaigns')}
+          >
+            <span className="hidden font-mono text-[11px] sm:inline">01</span>
+            <span>Campaign</span>
+          </button>
           <button
             type="button"
             aria-current={view === 'clipper' ? 'page' : undefined}
             onClick={() => onChangeView('clipper')}
             className={stepClass(view === 'clipper')}
           >
-            <span className="hidden font-mono text-[11px] sm:inline">01</span>
+            <span className="hidden font-mono text-[11px] sm:inline">02</span>
             <span>
               Buat<span className="hidden sm:inline"> klip</span>
             </span>
@@ -69,7 +78,7 @@ export const Header: FC<HeaderProps> = ({
             onClick={() => onChangeView('studio')}
             className={stepClass(view === 'studio')}
           >
-            <span className="hidden font-mono text-[11px] sm:inline">02</span>
+            <span className="hidden font-mono text-[11px] sm:inline">03</span>
             <span>Studio</span>
           </button>
         </nav>

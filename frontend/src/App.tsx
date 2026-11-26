@@ -4,12 +4,13 @@ import { Film } from 'lucide-react';
 import { Header } from './components/Header';
 import { StudioWorkspace } from './components/StudioWorkspace';
 import { GeneratorForm } from './components/GeneratorForm';
+import { CampaignHubView } from './components/CampaignHubView';
 import { JobProgressCard } from './components/JobProgressCard';
 import { HistoryModal } from './components/HistoryModal';
 import { ClipReviewPanel } from './components/ClipReviewPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Button } from './components/ui/button';
-import type { AppConfig, GeneratePayload, JobState, JobResult, GeneratedShort, HistoryShort, SubtitleStyle, EditableClip, EditClipResponse, FramingMode, SessionAnalysis } from './types';
+import type { AppConfig, AppViewMode, Campaign, GeneratePayload, JobState, JobResult, GeneratedShort, HistoryShort, SubtitleStyle, EditableClip, EditClipResponse, FramingMode, SessionAnalysis } from './types';
 import {
   fetchConfig,
   submitGenerate,
@@ -21,6 +22,7 @@ import {
   cancelJob,
   fetchActiveJob,
   fetchHistory,
+  updateCampaign,
 } from './lib/api';
 
 const TERMINAL_STATUSES = new Set([
@@ -45,7 +47,8 @@ export function App() {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isCanceling, setIsCanceling] = useState<boolean>(false);
   const [pollingError, setPollingError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'clipper' | 'studio'>('clipper');
+  const [viewMode, setViewMode] = useState<AppViewMode>('clipper');
+  const [activeCampaign, setActiveCampaign] = useState<Campaign | null>(null);
   const [review, setReview] = useState<SessionAnalysis | null>(null);
   const [isStartingRender, setIsStartingRender] = useState<boolean>(false);
 
@@ -413,6 +416,21 @@ export function App() {
 
   const hasStudioClips = Boolean(jobResult?.shorts?.length) || studioClips.length > 0;
 
+  const handleSelectCampaignForWork = useCallback((campaign: Campaign) => {
+    setActiveCampaign(campaign);
+    setViewMode('clipper');
+    if (campaign.status === 'active') {
+      void updateCampaign(campaign.id, { status: 'working' })
+        .then((updated) => setActiveCampaign(updated))
+        .catch(() => {});
+    }
+    if (campaign.source_url) {
+      toast.success(`Campaign "${campaign.title}" dimuat. URL VOD terisi otomatis.`);
+    } else {
+      toast.info(`Campaign "${campaign.title}" aktif. Tempel URL VOD YouTube untuk mulai memotong.`);
+    }
+  }, []);
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#0A0A0F] text-[#F8FAFC] selection:bg-violet-600/30 selection:text-violet-300 w-full max-w-full overflow-x-clip font-sans">
       <div className="ambient-bg" aria-hidden="true" />
@@ -428,7 +446,16 @@ export function App() {
       />
 
       <main className="flex-1 w-full max-w-[1536px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
-        {viewMode === 'clipper' ? (
+        {viewMode === 'campaigns' ? (
+          <div className="w-full animate-in fade-in duration-200">
+            <CampaignHubView
+              config={config}
+              activeCampaignId={activeCampaign?.id ?? null}
+              onSelectCampaign={handleSelectCampaignForWork}
+              onOpenSettings={() => setIsSettingsOpen(true)}
+            />
+          </div>
+        ) : viewMode === 'clipper' ? (
           <div className="w-full max-w-7xl mx-auto space-y-6 animate-in fade-in duration-200">
             <GeneratorForm
               config={config}
@@ -442,6 +469,9 @@ export function App() {
               onFontFamilyChange={(font) => setFontFamily(font)}
               framingMode={framingMode}
               onFramingModeChange={(mode) => setFramingMode(mode)}
+              activeCampaign={activeCampaign}
+              onClearCampaign={() => setActiveCampaign(null)}
+              onOpenCampaignHub={() => setViewMode('campaigns')}
             />
 
             {activeJob && (activeJob.status === 'running' || activeJob.status === 'queued' || activeJob.status === 'canceling') && (

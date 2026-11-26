@@ -36,8 +36,9 @@ import type {
   LLMProvider,
   TranscriberProvider,
   ModelOption,
+  Campaign,
 } from '../types';
-import { fetchModels, testModel } from '../lib/api';
+import { fetchModels, formatIdr, formatPlatformLabel, testModel } from '../lib/api';
 import { VisualPresetPicker } from './VisualPresetPicker';
 import { FontFamilyPicker } from './FontFamilyPicker';
 import { SubtitleVideoPreview } from './SubtitleVideoPreview';
@@ -105,6 +106,9 @@ interface GeneratorFormProps {
   onFontFamilyChange?: (font: string) => void;
   framingMode?: FramingMode;
   onFramingModeChange?: (mode: FramingMode) => void;
+  activeCampaign?: Campaign | null;
+  onClearCampaign?: () => void;
+  onOpenCampaignHub?: () => void;
 }
 
 export const GeneratorForm: FC<GeneratorFormProps> = ({
@@ -119,6 +123,9 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
   onFontFamilyChange,
   framingMode: propFramingMode,
   onFramingModeChange,
+  activeCampaign,
+  onClearCampaign,
+  onOpenCampaignHub,
 }) => {
   // Creative parameters
   const [url, setUrl] = useState('');
@@ -303,6 +310,12 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
     loadModels(false);
   }, [llmProvider]);
 
+  useEffect(() => {
+    if (activeCampaign?.source_url) {
+      setUrl(activeCampaign.source_url);
+    }
+  }, [activeCampaign?.id, activeCampaign?.source_url]);
+
   const handleTestModel = async () => {
     setIsTestingModel(true);
     setTestResult(null);
@@ -380,6 +393,7 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
       cookies_file: cookiesFile || undefined,
       enable_sfx: enableSfx,
       remove_silence: removeSilence,
+      campaign_id: activeCampaign?.id,
     };
 
     if (framingMode === 'gaming') {
@@ -419,6 +433,67 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
         </CardHeader>
 
         <CardContent className="p-0 space-y-4 sm:space-y-4.5">
+          {activeCampaign && (
+            <div className="rounded-xl border border-violet-500/40 bg-[#171528] p-3.5 sm:p-4 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md border border-violet-400/40 bg-violet-950 px-2 py-0.5 text-xs font-semibold text-violet-200">
+                      Campaign Aktif · {formatPlatformLabel(activeCampaign.platform)}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-emerald-300">
+                      CPM {formatIdr(activeCampaign.cpm_idr)}/1K · Skor {activeCampaign.profit_score}/100
+                    </span>
+                  </div>
+                  <p className="font-headline text-sm sm:text-base font-bold text-zinc-100 break-words">
+                    {activeCampaign.title}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenCampaignHub && (
+                    <button
+                      type="button"
+                      onClick={onOpenCampaignHub}
+                      className="min-h-[44px] px-3 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                    >
+                      Ganti
+                    </button>
+                  )}
+                  {onClearCampaign && (
+                    <button
+                      type="button"
+                      onClick={onClearCampaign}
+                      className="min-h-[44px] px-3 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 hover:text-white inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Lepas Campaign</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-zinc-300">
+                <span>
+                  <strong className="text-zinc-100">Durasi:</strong>{' '}
+                  {activeCampaign.min_duration_sec > 0 || activeCampaign.max_duration_sec > 0
+                    ? `${activeCampaign.min_duration_sec || 0}-${activeCampaign.max_duration_sec || 'bebas'} dtk`
+                    : 'Bebas'}
+                </span>
+                {activeCampaign.required_hashtags.length > 0 && (
+                  <span className="font-mono text-cyan-200">
+                    {activeCampaign.required_hashtags.join(' ')}
+                  </span>
+                )}
+                {activeCampaign.sound_note && (
+                  <span>
+                    <strong className="text-zinc-100">Sound:</strong> {activeCampaign.sound_note}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* 1. URL Input Field */}
           <div className="space-y-1.5">
             <label

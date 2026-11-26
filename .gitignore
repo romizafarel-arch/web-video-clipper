@@ -58,3 +58,8 @@ council-report-*.html
 council-transcript-*.md
 motion/image-to-video-demo/
 .superdesign
+
+# Clipper Hub local DB, BGM, and Playwright profile
+backend/data/
+backend/assets/bgm/
+backend/.playwright_profile/
