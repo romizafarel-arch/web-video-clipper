@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Reef Clipper walkthrough - style frames</title>
+<style>
+@font-face{font-family:Sora;src:url(assets/Sora.ttf);font-weight:100 800}
+@font-face{font-family:"Work Sans";src:url(assets/WorkSans.ttf);font-weight:100 900}
+:root{--bg:#0A0A0F;--violet:#8B5CF6;--violet-l:#A78BFA;--cyan:#22D3EE;--card:#151520;--line:rgba(255,255,255,.08);--emerald:#34D399;--text:#F4F4F8;--muted:#9A9AB0}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--bg);color:var(--text);font-family:"Work Sans",sans-serif}
+.frame{position:absolute;inset:0;display:none;overflow:hidden}
+body[data-f="a"] #a,body[data-f="b"] #b,body[data-f="c"] #c{display:block}
+.h{font-family:Sora,sans-serif;font-weight:800;letter-spacing:-.035em;line-height:.98}
+.mono{font-family:"Space Mono",Consolas,monospace}
+.brand{position:absolute;left:84px;top:64px;display:flex;align-items:center;gap:16px;font-family:Sora;font-weight:700;font-size:30px;letter-spacing:-.02em}
+.brand svg{width:46px;height:46px}
+.slash{position:absolute;height:3px;background:var(--violet);transform-origin:left center}
+
+/* ---------- A ---------- */
+#plane{position:absolute;left:560px;top:-120px;width:1500px;height:900px;transform:perspective(1700px) rotateX(58deg) rotateZ(-30deg) scale(1.15);transform-origin:50% 50%;-webkit-mask-image:radial-gradient(ellipse 58% 58% at 50% 50%,#000 62%,transparent 100%);mask-image:radial-gradient(ellipse 58% 58% at 50% 50%,#000 62%,transparent 100%)}
+.cell{position:absolute;width:40px;height:40px;display:flex;align-items:center;justify-content:center;margin:-20px 0 0 -20px}
+.cell i{display:block;border-radius:50%}
+.cell.pend i{width:20px;height:20px;background:#5F5F6E}
+.cell.done i{width:12px;height:12px;background:#3A3A48}
+.cell.sel{width:80px;height:80px;margin:-40px 0 0 -40px}.cell.sel i{width:46px;height:82px;border-radius:9px;background:var(--violet);box-shadow:0 0 0 3px #C4B5FD inset}
+.cell svg{width:36px;height:36px}
+.hA{position:absolute;left:84px;bottom:84px;font-size:132px}
+.hA em{font-style:normal;color:var(--violet)}
+.job{position:absolute;right:84px;bottom:84px;width:740px;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:30px 32px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+.job .top{display:flex;align-items:center;gap:14px}
+.job .dot{width:12px;height:12px;border-radius:50%;background:var(--violet)}
+.job h3{font-family:Sora;font-weight:700;font-size:22px;color:#fff}
+.badge{font-size:13px;font-weight:600;padding:4px 12px;border-radius:999px;background:rgba(139,92,246,.22);color:#DDD6FE;border:1px solid rgba(139,92,246,.45)}
+.job .jid{font-family:Consolas,monospace;font-size:13px;color:var(--muted);margin:8px 0 20px 26px}
+.job .jid b{font-weight:400;color:var(--violet-l)}
+.job .row{display:flex;justify-content:space-between;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#D4D4DC;margin-bottom:10px}
+.job .row b{font-family:Consolas,monospace;font-size:17px;color:var(--cyan);letter-spacing:0}
+.bar{height:9px;border-radius:5px;background:#26263A;overflow:hidden}
+.bar span{display:block;height:100%;width:62%;background:var(--violet);border-radius:5px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:22px}
+.st{padding:12px 6px;border-radius:14px;border:1px solid var(--line);background:rgba(21,21,32,.6);text-align:center;font-size:13.5px;font-weight:500;color:#6C6C7C;line-height:1.3}
+.st.d{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.3);color:#6EE7B7}
+.st.c{background:rgba(139,92,246,.15);border-color:var(--violet);color:#fff;box-shadow:0 0 0 1px rgba(139,92,246,.5)}
+
+/* ---------- B ---------- */
+.hB{position:absolute;left:84px;top:176px;font-size:112px;white-space:nowrap}
+.hB em{font-style:normal;color:var(--violet)}
+.wide{position:absolute;left:84px;top:384px;width:1100px;height:550px;border-radius:18px;overflow:hidden;background:#000;border:1px solid var(--line)}
+.wide img{position:absolute;width:1650px;left:-275px;top:-155px;max-width:none}
+.win{position:absolute;left:8px;top:0;width:309px;height:550px;border:3px solid var(--violet);border-radius:12px;box-shadow:0 0 0 2000px rgba(10,10,15,.74)}
+.win:before,.win:after{content:"";position:absolute;width:22px;height:22px;border:4px solid #fff}
+.win:before{left:-3px;top:-3px;border-right:0;border-bottom:0;border-radius:12px 0 0 0}
+.win:after{right:-3px;bottom:-3px;border-left:0;border-top:0;border-radius:0 0 12px 0}
+.ghost{position:absolute;top:0;width:309px;height:550px;border:2px dashed rgba(139,92,246,.7);border-radius:12px}
+.chip{position:absolute;left:84px;top:332px;display:flex;gap:10px;align-items:center;font-size:15px}
+.chip b{font-family:Consolas,monospace;font-weight:400;background:rgba(139,92,246,.22);border:1px solid rgba(139,92,246,.5);color:#DDD6FE;border-radius:999px;padding:4px 12px}
+.chip span{color:var(--cyan);font-family:Consolas,monospace}
+.edit{position:absolute;left:1250px;top:176px;width:590px;height:790px;background:#12121A;border:1px solid var(--line);border-radius:24px;box-shadow:0 30px 80px rgba(0,0,0,.6);padding:28px 30px}
+.edit .hd{display:flex;align-items:center;gap:14px;padding-bottom:20px;border-bottom:1px solid var(--line)}
+.edit .ic{width:46px;height:46px;border-radius:50%;background:rgba(139,92,246,.2);border:1px solid rgba(139,92,246,.4);display:flex;align-items:center;justify-content:center}
+.edit h4{font-family:Sora;font-weight:600;font-size:23px}
+.edit small{display:block;color:var(--muted);font-size:13.5px;margin-top:3px}
+.lbl{font-weight:600;font-size:15px;margin:24px 0 10px}
+.dd{height:52px;border-radius:26px;background:#0B0B12;border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:16px}
+.dd.hot{border-color:var(--violet);box-shadow:0 0 0 1px rgba(139,92,246,.5)}
+.chk{display:flex;align-items:center;gap:12px;margin-top:24px;font-weight:600;font-size:15px}
+.chk i{width:22px;height:22px;border-radius:6px;background:var(--violet);display:flex;align-items:center;justify-content:center}
+.pre{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.pc{border-radius:16px;border:1px solid var(--line);background:#101018;padding:12px}
+.pc.on{border:2px solid var(--violet);background:#1A1530}
+.pc .tp{height:62px;border-radius:10px;background:#07070B;display:flex;align-items:center;justify-content:center;font-family:Sora;font-weight:800;font-size:15px}
+.pc b{display:block;font-size:14.5px;margin-top:10px}
+.pc span{font-size:12px;color:var(--muted)}
+.save{position:absolute;right:30px;bottom:28px;height:54px;padding:0 28px;border-radius:27px;background:var(--violet);color:#fff;font-weight:700;font-size:16px;display:flex;align-items:center}
+.lead{position:absolute;height:2px;background:var(--violet);transform-origin:left center}
+
+/* ---------- C ---------- */
+#grid{position:absolute;inset:0}
+.clipo{position:absolute;width:124px;height:220px;border-radius:14px;border:2px solid rgba(139,92,246,.75);background:rgba(139,92,246,.10)}
+.lockup{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.lockup svg{width:330px;height:330px}
+.lockup .wm{font-size:150px;margin-top:26px}
+.lockup .tg{font-size:44px;color:#B9B9C9;margin-top:34px;letter-spacing:.005em}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><symbol id="mk" viewBox="0 0 64 64"><path fill="#fff" d="M10 13h30c10 0 16 5 16 14 0 7-4 12-11 14l12 14H44L29 38h-5l-8-10h24c4 0 6-2 6-5s-2-4-6-4H17z"/><path fill="#8B5CF6" d="M15 34h12l18 21H32z"/></symbol></defs></svg>
+
+<!-- ===== A: Scene 2 ===== -->
+<section class="frame" id="a">
+  <div class="slash" style="left:560px;top:1100px;width:1500px;transform:rotate(-49deg);opacity:.5"></div>
+  <div id="plane"></div>
+  <div class="brand"><svg><use href="#mk"/></svg>Reef Clipper</div>
+  <div class="hA h">Find the best<br><em>moments.</em></div>
+  <div class="job">
+    <div class="top"><span class="dot"></span><h3>Pipeline Pembuatan Video Berjalan</h3><span class="badge">Memproses</span></div>
+    <p class="jid">Job ID: <b>a3f9c1d2</b></p>
+    <div class="row"><span>Tahap: analyzing</span><b>62%</b></div>
+    <div class="bar"><span></span></div>
+    <div class="steps">
+      <div class="st d">&#10003; 1. Unduh Video</div>
+      <div class="st d">&#10003; 2. Transkripsi Audio</div>
+      <div class="st c">3. Seleksi AI Viral</div>
+      <div class="st">4. Pemotongan &amp; Render</div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== B: Scene 3 ===== -->
+<section class="frame" id="b">
+  <div class="slash" style="left:-200px;top:1010px;width:1500px;transform:rotate(-49deg);opacity:.35"></div>
+  <div class="brand"><svg><use href="#mk"/></svg>Reef Clipper</div>
+  <div class="hB h">Make <em>it yours.</em></div>
+  <div class="chip"><b>9:16</b><span>Podcast (Face Tracking Multi-speaker)</span></div>
+  <div class="wide">
+    <img src="assets/ref-source-frame.png" alt="">
+    <div class="ghost" style="left:420px;opacity:.28"></div>
+    <div class="ghost" style="left:250px;opacity:.5"></div>
+    <div class="win"></div>
+  </div>
+  <div class="edit">
+    <div class="hd"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#A78BFA" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg></div><div><h4>Editor Klip #1</h4><small>Sesuaikan durasi pemotongan, tata letak framing, dan subtitle teks VTT</small></div></div>
+    <div class="lbl">Aspek Rasio Render</div>
+    <div class="dd">9:16 (Shorts / Reels / TikTok)<span>&#8964;</span></div>
+    <div class="lbl">Mode Framing AI</div>
+    <div class="dd hot">Podcast (Face Tracking Multi-speaker)<span>&#8964;</span></div>
+    <div class="chk"><i><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5"><path d="M4 12l5 5L20 6"/></svg></i>Bakar Subtitle ke Video (Hardsub FFmpeg)</div>
+    <div class="lbl" style="margin-top:28px">Preset Visual Subtitle</div>
+    <div class="pre">
+      <div class="pc"><div class="tp" style="color:#22D3EE">MrBeast</div><b>MrBeast Pop</b><span>Comic Punch Cyan</span></div>
+      <div class="pc on"><div class="tp" style="color:#FBBF24">KARAOKE</div><b>Karaoke Glow</b><span>Active Word Glowing</span></div>
+      <div class="pc"><div class="tp" style="color:#E879F9">CYBER</div><b>Cyber Neon</b><span>Purple &amp; Magenta</span></div>
+    </div>
+    <div class="save">Simpan &amp; Render Ulang</div>
+  </div>
+  <div class="lead" style="left:317px;top:620px;width:0"></div>
+</section>
+
+<!-- ===== C: Scene 5 ===== -->
+<section class="frame" id="c">
+  <canvas id="grid" width="1920" height="1080"></canvas>
+  <div class="clipo" style="left:70px;top:700px;opacity:.45"></div><div class="clipo" style="left:230px;top:540px;opacity:.7"></div><div class="clipo" style="left:390px;top:380px;opacity:1"></div>
+  <div class="lockup">
+    <svg><use href="#mk"/></svg>
+    <div class="wm h">Reef Clipper</div>
+    <div class="tg">Long videos. Short-form stories.</div>
+  </div>
+</section>
+
+<script>
+const f=(new URLSearchParams(location.search).get('f')||'a');document.body.dataset.f=f;
+function rng(s){return()=> (s=Math.imul(s^s>>>15,1|s),s^=s+Math.imul(s^s>>>7,61|s),((s^s>>>14)>>>0)/4294967296)}
+if(f==='a'){
+  const plane=document.getElementById('plane'),R=rng(7),cols=22,rows=13,sp=68,W=1500,H=900;
+  const sel=new Set(['5,5','8,6','4,9']);const w=.52;
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const p=(c/(cols-1))*.6+(r/(rows-1))*.4,d=document.createElement('div');d.className='cell';
+    d.style.left=(W/2+(c-(cols-1)/2)*sp)+'px';d.style.top=(H/2+(r-(rows-1)/2)*sp)+'px';
+    if(sel.has(c+','+r)){d.classList.add('sel');d.innerHTML='<i></i>'}
+    else if(p<w-.05){d.classList.add('done');d.innerHTML='<i></i>'}
+    else if(p<w+.1){const a=Math.floor(R()*360);d.innerHTML='<svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="13" fill="none" stroke="rgba(34,211,238,.22)" stroke-width="3.5"/><circle cx="18" cy="18" r="13" fill="none" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="30 52" transform="rotate('+a+' 18 18)"/></svg>'}
+    else{d.classList.add('pend');d.innerHTML='<i></i>'}
+    plane.appendChild(d);
+  }
+}
+if(f==='c'){
+  const cv=document.getElementById('grid'),x=cv.getContext('2d'),R=rng(11),cs=26,chars=['.',':','+','/','#','/'];
+  x.font='20px Consolas, monospace';x.textAlign='center';x.textBaseline='middle';
+  for(let gy=0;gy<1080/cs;gy++)for(let gx=0;gx<1920/cs;gx++){
+    const px=gx*cs+cs/2,py=gy*cs+cs/2;
+    const dx=(px-960)/760,dy=(py-540)/470,dist=Math.sqrt(dx*dx+dy*dy);
+    if(dist<1)continue;
+    const left=1-Math.min(1,px/1920);
+    const dens=Math.min(1,(dist-1)*.6+left*.8)*.95;
+    if(R()>dens)continue;
+    const k=Math.min(chars.length-1,Math.floor((dens+R()*.3)*chars.length*.9));
+    const a=.12+R()*.5*dens;
+    x.fillStyle=R()<.12?'rgba(34,211,238,'+(a*1.1)+')':'rgba(139,92,246,'+(a*1.6)+')';
+    x.fillText(chars[k],px,py);
+  }
+}
+</script>
+</body>
+</html>

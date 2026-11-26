@@ -57,6 +57,8 @@ legacy/
 council-report-*.html
 council-transcript-*.md
 motion/image-to-video-demo/
+motion/reef-clipper-walkthrough/footage/
+motion/reef-clipper-walkthrough/output/
 .superdesign
 
 # Clipper Hub local DB, BGM, and Playwright profile
