@@ -25,13 +25,13 @@ export const Header: FC<HeaderProps> = ({
 }) => {
   const isConnected = Boolean(config?.has_gemini_key || config?.has_openai_key);
   const stepClass = (active: boolean) =>
-    `flex min-h-[44px] items-center gap-1.5 sm:gap-2 rounded-full px-2.5 sm:px-4 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-40 ${
+    `flex min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-full px-2.5 sm:px-4 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-40 ${
       active ? 'bg-violet-600 font-bold text-white' : 'text-zinc-300 hover:text-white'
     }`;
 
   return (
-    <header className="header-glow-line sticky top-0 z-40 w-full shrink-0 border-b border-white/[0.08] bg-[#0A0A0F]/85 backdrop-blur-2xl px-4 sm:px-6 md:px-8 py-3 sm:py-3.5">
-      <div className="max-w-[1536px] mx-auto flex items-center justify-between gap-3 sm:gap-4">
+    <header className="header-glow-line sticky top-0 z-40 w-full shrink-0 border-b border-white/[0.08] bg-[#0A0A0F]/85 backdrop-blur-2xl px-4 sm:px-6 md:px-8 py-2.5 sm:py-3.5">
+      <div className="max-w-[1536px] mx-auto flex flex-wrap sm:flex-nowrap items-center justify-between gap-y-2.5 gap-x-3 sm:gap-4">
         {/* Brand / Title Reef Clipper */}
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink">
           <img
@@ -42,14 +42,14 @@ export const Header: FC<HeaderProps> = ({
             height="40"
             className="w-8 h-8 sm:w-10 sm:h-10 min-w-8 rounded-xl shrink-0 object-contain drop-shadow-[0_0_12px_rgba(139,92,246,0.35)]"
           />
-          <span className="sr-only sm:not-sr-only font-extrabold text-base sm:text-xl md:text-2xl tracking-tight text-white font-headline truncate">
+          <span className="font-extrabold text-base sm:text-xl md:text-2xl tracking-tight text-white font-headline truncate">
             Reef Clipper
           </span>
         </div>
 
         <nav
           aria-label="Langkah"
-          className="flex items-center gap-1 sm:gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
+          className="order-last sm:order-none w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 sm:gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
         >
           <button
             type="button"
