@@ -16,7 +16,10 @@ for _candidate in (_root / ".venv", _root / "venv"):
 
 from dotenv import load_dotenv
 
+load_dotenv(_root / ".env")
 load_dotenv()
+
+PORT = int(os.getenv("PORT", "5001"))
 
 MUAPI_API_KEY = os.getenv("MUAPI_API_KEY", "").strip()
 MUAPI_BASE_URL = os.getenv("MUAPI_BASE_URL", "https://api.muapi.ai/api/v1").rstrip("/")
@@ -44,6 +47,11 @@ ANALYSIS_TTL_SECONDS = float(os.getenv("ANALYSIS_TTL_SECONDS", "86400"))
 ENABLE_VIEWER_SIGNALS = os.getenv("ENABLE_VIEWER_SIGNALS", "true").strip().lower() in ("true", "1", "yes")
 REEF_FLOW_WEBHOOK_URL = os.getenv("REEF_FLOW_WEBHOOK_URL", "").strip()
 REEF_FLOW_API_KEY = os.getenv("REEF_FLOW_API_KEY", "").strip()
+
+TIKTOK_CLIENT_KEY = os.getenv("TIKTOK_CLIENT_KEY", "").strip()
+TIKTOK_CLIENT_SECRET = os.getenv("TIKTOK_CLIENT_SECRET", "").strip()
+TIKTOK_REDIRECT_URI = os.getenv("TIKTOK_REDIRECT_URI", "").strip()
+TIKTOK_SCOPES = os.getenv("TIKTOK_SCOPES", "user.info.basic,video.upload").strip()
 
 # VAD (Voice Activity Detection) settings for faster-whisper
 # Default threshold is 0.5; lower = more sensitive, higher = less sensitive

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from dotenv import dotenv_values, set_key
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
 # Force stdout/stderr UTF-8
@@ -29,7 +29,30 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import shorts_generator.config as cfg
-from shorts_generator import cleanup_source_video, generate_shorts, muapi, report_error_to_reef_flow
+from shorts_generator import cleanup_source_video, clipper_store, generate_shorts, muapi, report_error_to_reef_flow
+from shorts_generator.brief_checker import audit_clip_for_publish
+from shorts_generator.campaign_engine import calculate_profitability_score, parse_campaign_brief
+from shorts_generator.campaign_sync import (
+    get_sync_status,
+    open_login_browser,
+    sync_campaigns_from_platform,
+)
+from shorts_generator.social_publisher import (
+    complete_tiktok_oauth,
+    create_qr_transfer,
+    publish_video_to_tiktok_inbox,
+    refresh_tiktok_token,
+    render_mobile_transfer_html,
+    share_token_store,
+    start_tiktok_oauth,
+)
+from shorts_generator.tunnel_manager import tunnel_manager
+from shorts_generator.sfx_manager import (
+    ALLOWED_BGM_EXTENSIONS,
+    BGM_DIR,
+    list_bgm_files,
+    mix_bgm_to_video,
+)
 from shorts_generator.transcript_edit import (
     MIN_KEPT_SECONDS,
     collect_words,
@@ -61,6 +84,24 @@ VALID_SUBTITLE_STYLES = (
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 
+_PUBLIC_TUNNEL_EXACT_PATHS = {"/api/social/tiktok/callback"}
+_PUBLIC_TUNNEL_PREFIXES = ("/share/",)
+
+
+@app.before_request
+def guard_external_tunnel_requests():
+    """Allow only OAuth callback and tokenized share routes from non-loopback or tunnel traffic."""
+    via_cloudflare = bool(request.headers.get("CF-Connecting-IP") or request.headers.get("CF-Ray"))
+    remote = request.remote_addr or "127.0.0.1"
+    is_loopback = remote in ("127.0.0.1", "::1", "localhost")
+    if via_cloudflare or not is_loopback:
+        path = request.path or "/"
+        if path in _PUBLIC_TUNNEL_EXACT_PATHS or any(path.startswith(p) for p in _PUBLIC_TUNNEL_PREFIXES):
+            return None
+        return jsonify({"error": "Akses publik diblokir. Endpoint ini hanya tersedia dari localhost."}), 403
+    return None
+
+
 @app.after_request
 def add_cors_headers(response):
     response.headers["Access-Control-Allow-Origin"] = "*"
@@ -74,6 +115,7 @@ OUTPUT_DIR = BASE_DIR / cfg.LOCAL_OUTPUT_DIR
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 FONTS_DIR = BASE_DIR / "assets" / "fonts"
 FONTS_DIR.mkdir(parents=True, exist_ok=True)
+BGM_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_FONT_EXTENSIONS = {".ttf", ".otf"}
 
 # Recover any jobs that were interrupted when the server stopped/restarted
@@ -83,6 +125,11 @@ try:
         print(f"[boot] Pulihkan {_recovered} status pekerjaan yang terputus saat aplikasi dihentikan.", flush=True)
 except Exception:
     pass
+
+try:
+    clipper_store.init_db()
+except Exception as _db_err:
+    print(f"[boot/warning] Gagal inisialisasi clipper_hub.db: {_db_err}", flush=True)
 
 # In-memory jobs store and execution lock
 jobs: Dict[str, Dict[str, Any]] = {}
@@ -278,6 +325,7 @@ def _persist_job_metadata(job_ctx: JobContext, extra: Optional[Dict[str, Any]] =
             "error": job_ctx.error,
             "cancel_reason": job_ctx.cancel_reason,
             "aspect_ratio": params.get("aspect_ratio", "9:16"),
+            "campaign_id": params.get("campaign_id") or existing_data.get("campaign_id"),
             "result": job_ctx.result if job_ctx.result is not None else existing_data.get("result"),
         }
         if extra:
@@ -570,6 +618,20 @@ def run_generation_job(job_id: str, params: Dict[str, Any]):
                     framing_mode=params.get("framing_mode", "podcast"),
                     cookies_path=params.get("cookies_path"),
                 )
+                if params.get("campaign_id"):
+                    analysis_path = job_dir / ANALYSIS_FILENAME
+                    if analysis_path.exists():
+                        try:
+                            with open(analysis_path, "r", encoding="utf-8") as af:
+                                analysis_doc = json.load(af)
+                            if isinstance(analysis_doc, dict) and analysis_doc.get("campaign_id") != params["campaign_id"]:
+                                analysis_doc["campaign_id"] = params["campaign_id"]
+                                tmp_analysis = job_dir / f".tmp_{ANALYSIS_FILENAME}"
+                                with open(tmp_analysis, "w", encoding="utf-8") as af:
+                                    json.dump(analysis_doc, af, ensure_ascii=False)
+                                tmp_analysis.replace(analysis_path)
+                        except Exception:
+                            pass
                 job_ctx.transition_to(JobStatus.ANALYZED, stage="analyzed", progress=100, result=analysis)
                 return
 
@@ -1140,6 +1202,16 @@ def get_config():
         "gemini_key_masked": mask_key(cfg.GEMINI_API_KEY),
         "openai_key_masked": mask_key(cfg.OPENAI_API_KEY),
         "muapi_key_masked": mask_key(cfg.MUAPI_API_KEY),
+        "has_tiktok_credentials": bool(
+            getattr(cfg, "TIKTOK_CLIENT_KEY", "")
+            and getattr(cfg, "TIKTOK_CLIENT_KEY", "") != "your_tiktok_client_key_here"
+            and getattr(cfg, "TIKTOK_CLIENT_SECRET", "")
+            and getattr(cfg, "TIKTOK_CLIENT_SECRET", "") != "your_tiktok_client_secret_here"
+        ),
+        "tiktok_client_key_masked": mask_key(getattr(cfg, "TIKTOK_CLIENT_KEY", "")),
+        "tiktok_client_secret_masked": mask_key(getattr(cfg, "TIKTOK_CLIENT_SECRET", "")),
+        "tiktok_redirect_uri": getattr(cfg, "TIKTOK_REDIRECT_URI", ""),
+        "tiktok_scopes": getattr(cfg, "TIKTOK_SCOPES", "user.info.basic,video.upload"),
     })
 
 
@@ -1481,6 +1553,10 @@ def update_config():
         "MUAPI_API_KEY",
         "JOB_TIMEOUT_SECONDS",
         "AUTO_DELETE_SOURCE_VIDEO",
+        "TIKTOK_CLIENT_KEY",
+        "TIKTOK_CLIENT_SECRET",
+        "TIKTOK_REDIRECT_URI",
+        "TIKTOK_SCOPES",
     ]
 
     # Pre-validate all configuration updates before writing .env or mutating in-memory config
@@ -1728,6 +1804,11 @@ def _start_generation(analyze_only: bool):
     else:
         auto_delete_source_video = bool(raw_auto_del)
 
+    raw_campaign_id = data.get("campaign_id")
+    if raw_campaign_id is not None and not isinstance(raw_campaign_id, str):
+        return jsonify({"error": "Nilai 'campaign_id' harus berupa teks."}), 400
+    campaign_id = raw_campaign_id.strip() if isinstance(raw_campaign_id, str) and raw_campaign_id.strip() else None
+
     # Ensure single active generation job protected from concurrent race conditions
     with job_manager._admission_lock:
         active_job = get_active_job()
@@ -1786,6 +1867,7 @@ def _start_generation(analyze_only: bool):
             "enable_sfx": bool(data.get("enable_sfx", True)),
             "remove_silence": bool(data.get("remove_silence", False)),
             "analyze_only": analyze_only,
+            "campaign_id": campaign_id,
         }
         try:
             job_ctx = job_manager.admit_job(
@@ -2301,6 +2383,7 @@ def get_session_analysis(folder_name: str):
         "num_clips": analysis.get("num_clips"),
         "duration": (analysis.get("transcript") or {}).get("duration"),
         "source_available": os.path.isfile(analysis.get("source_path") or ""),
+        "campaign_id": analysis.get("campaign_id"),
         "highlights": highlights,
     })
 
@@ -2934,6 +3017,12 @@ def api_edit_clip():
                 backup_vtt_path.unlink()
             except Exception:
                 pass
+        nobgm_backup = target_dir / f".nobgm_short_{clip_index:02d}.mp4"
+        if nobgm_backup.exists():
+            try:
+                nobgm_backup.unlink()
+            except Exception:
+                pass
 
         return jsonify({"success": True, "clip": updated_clip})
 
@@ -2987,6 +3076,834 @@ def api_report_error():
     return jsonify({"status": "reported"}), 200
 
 
+@app.route("/api/campaigns", methods=["GET"])
+def api_list_campaigns():
+    status = request.args.get("status")
+    platform = request.args.get("platform")
+    items = clipper_store.list_campaigns(status=status, platform=platform)
+    return jsonify({"campaigns": items, "total": len(items)})
+
+
+@app.route("/api/campaigns/parse", methods=["POST"])
+def api_parse_campaign():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    raw_text = str(data.get("raw_text") or "")
+    image_base64 = data.get("image_base64")
+    if image_base64 is not None and not isinstance(image_base64, str):
+        return jsonify({"error": "Nilai 'image_base64' harus berupa teks base64."}), 400
+    platform_hint = str(data.get("platform_hint") or "")
+
+    config_snapshot = {
+        "llm_provider": cfg.LLM_PROVIDER,
+        "gemini_model": cfg.GEMINI_MODEL,
+        "openai_model": cfg.OPENAI_MODEL,
+        "openai_base_url": cfg.OPENAI_BASE_URL,
+        "gemini_api_key": cfg.GEMINI_API_KEY,
+        "openai_api_key": cfg.OPENAI_API_KEY,
+    }
+
+    try:
+        parsed = parse_campaign_brief(
+            raw_text=raw_text,
+            image_b64=image_base64,
+            platform_hint=platform_hint,
+            config=config_snapshot,
+        )
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    if bool(data.get("save")):
+        saved = clipper_store.upsert_campaign(parsed)
+        return jsonify({"campaign": saved, "saved": True})
+    return jsonify({"campaign": parsed, "saved": False})
+
+
+@app.route("/api/campaigns", methods=["POST"])
+def api_create_campaign():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    title = str(data.get("title") or "").strip()
+    if not title:
+        return jsonify({"error": "Judul campaign wajib diisi."}), 400
+
+    scored_payload = {**data, **calculate_profitability_score(data)}
+    saved = clipper_store.upsert_campaign(scored_payload)
+    return jsonify({"campaign": saved}), 201
+
+
+@app.route("/api/campaigns/<campaign_id>", methods=["PUT"])
+def api_update_campaign(campaign_id: str):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    existing = clipper_store.get_campaign(campaign_id)
+    if not existing:
+        return jsonify({"error": "Campaign tidak ditemukan."}), 404
+
+    merged = {**existing, **data}
+    if not str(merged.get("title") or "").strip():
+        return jsonify({"error": "Judul campaign tidak boleh kosong."}), 400
+
+    score_info = calculate_profitability_score(merged)
+    updated = clipper_store.update_campaign(campaign_id, {**data, **score_info})
+    if not updated:
+        return jsonify({"error": "Campaign tidak ditemukan."}), 404
+    return jsonify({"campaign": updated})
+
+
+@app.route("/api/campaigns/<campaign_id>", methods=["DELETE"])
+def api_delete_campaign(campaign_id: str):
+    deleted = clipper_store.delete_campaign(campaign_id)
+    if not deleted:
+        return jsonify({"error": "Campaign tidak ditemukan."}), 404
+    return jsonify({"success": True, "deleted_id": campaign_id})
+
+
+@app.route("/api/campaigns/sync/status", methods=["GET"])
+def api_campaign_sync_status():
+    return jsonify(get_sync_status())
+
+
+@app.route("/api/campaigns/sync/login", methods=["POST"])
+def api_campaign_sync_login():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+    platform = str(data.get("platform") or "").strip()
+    target_url = data.get("url")
+    if target_url is not None and not isinstance(target_url, str):
+        return jsonify({"error": "Nilai 'url' harus berupa teks URL."}), 400
+    try:
+        result = open_login_browser(platform=platform, target_url=target_url)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
+
+
+@app.route("/api/campaigns/sync", methods=["POST"])
+def api_campaign_sync_run():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+    platform = str(data.get("platform") or "").strip()
+    target_url = data.get("url")
+    if target_url is not None and not isinstance(target_url, str):
+        return jsonify({"error": "Nilai 'url' harus berupa teks URL."}), 400
+    try:
+        max_items = int(data.get("max_items", 30))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Nilai 'max_items' harus berupa angka bulat."}), 400
+
+    config_snapshot = {
+        "llm_provider": cfg.LLM_PROVIDER,
+        "gemini_model": cfg.GEMINI_MODEL,
+        "openai_model": cfg.OPENAI_MODEL,
+        "openai_base_url": cfg.OPENAI_BASE_URL,
+        "gemini_api_key": cfg.GEMINI_API_KEY,
+        "openai_api_key": cfg.OPENAI_API_KEY,
+    }
+    try:
+        result = sync_campaigns_from_platform(
+            platform=platform,
+            target_url=target_url,
+            config=config_snapshot,
+            max_items=max_items,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
+
+
+def _validate_session_dir(session_folder: str) -> Tuple[Optional[Path], Optional[str]]:
+    folder = str(session_folder or "").strip()
+    if not folder or ".." in folder or "/" in folder or "\\" in folder:
+        return None, "session_folder tidak valid."
+    target_dir = (OUTPUT_DIR / folder).resolve()
+    try:
+        target_dir.relative_to(OUTPUT_DIR.resolve())
+    except ValueError:
+        return None, "Folder sesi tidak ditemukan atau akses ditolak."
+    if not target_dir.is_dir() or target_dir == OUTPUT_DIR.resolve():
+        return None, "Folder sesi tidak ditemukan."
+    return target_dir, None
+
+
+def _parse_positive_clip_index(raw_idx: Any) -> Tuple[Optional[int], Optional[str]]:
+    if raw_idx is None or isinstance(raw_idx, bool):
+        return None, "clip_index wajib berupa bilangan bulat positif."
+    if isinstance(raw_idx, int):
+        val = raw_idx
+    elif isinstance(raw_idx, float) and raw_idx.is_integer():
+        val = int(raw_idx)
+    elif isinstance(raw_idx, str) and raw_idx.strip().isdigit():
+        val = int(raw_idx.strip())
+    else:
+        return None, "clip_index wajib berupa bilangan bulat positif."
+    if val < 1:
+        return None, "clip_index harus >= 1."
+    return val, None
+
+
+def _read_session_clip_context(target_dir: Path, clip_index: int) -> Tuple[Optional[str], str]:
+    campaign_id: Optional[str] = None
+    clip_title = ""
+
+    analysis_path = target_dir / ANALYSIS_FILENAME
+    if analysis_path.is_file():
+        try:
+            doc = json.loads(analysis_path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and isinstance(doc.get("campaign_id"), str) and doc["campaign_id"].strip():
+                campaign_id = doc["campaign_id"].strip()
+        except Exception:
+            pass
+
+    for job_file in sorted(target_dir.glob("job_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            jdoc = json.loads(job_file.read_text(encoding="utf-8"))
+            if not isinstance(jdoc, dict):
+                continue
+            if not campaign_id and isinstance(jdoc.get("campaign_id"), str) and jdoc["campaign_id"].strip():
+                campaign_id = jdoc["campaign_id"].strip()
+            shorts = ((jdoc.get("result") or {}).get("shorts") or []) if isinstance(jdoc.get("result"), dict) else []
+            for idx, item in enumerate(shorts, start=1):
+                if not isinstance(item, dict):
+                    continue
+                item_idx = item.get("clip_index") if isinstance(item.get("clip_index"), int) else idx
+                if item_idx == clip_index:
+                    clip_title = str(item.get("title") or "").strip()
+                    break
+            if clip_title:
+                break
+        except Exception:
+            continue
+
+    return campaign_id, clip_title
+
+
+@app.route("/api/clips/audit", methods=["POST"])
+def api_audit_clip():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    session_folder = str(data.get("session_folder") or "").strip()
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+
+    clip_index, idx_err = _parse_positive_clip_index(data.get("clip_index"))
+    if idx_err or clip_index is None:
+        return jsonify({"error": idx_err or "clip_index tidak valid."}), 400
+
+    mp4_path = target_dir / f"short_{clip_index:02d}.mp4"
+    if not mp4_path.is_file():
+        return jsonify({"error": f"File klip short_{clip_index:02d}.mp4 tidak ditemukan."}), 404
+
+    vtt_path = target_dir / f"short_{clip_index:02d}.vtt"
+    session_campaign_id, clip_title = _read_session_clip_context(target_dir, clip_index)
+
+    req_campaign_id = data.get("campaign_id")
+    if req_campaign_id is not None and not isinstance(req_campaign_id, str):
+        return jsonify({"error": "campaign_id harus berupa teks."}), 400
+    resolved_campaign_id = (req_campaign_id.strip() if isinstance(req_campaign_id, str) and req_campaign_id.strip() else None) or session_campaign_id
+    campaign = clipper_store.get_campaign(resolved_campaign_id) if resolved_campaign_id else None
+
+    caption = str(data.get("caption") or "")
+    raw_tags = data.get("hashtags")
+    hashtags = raw_tags if isinstance(raw_tags, list) else []
+    run_ai = bool(data.get("run_ai", True))
+
+    config_snapshot = {
+        "llm_provider": cfg.LLM_PROVIDER,
+        "gemini_model": cfg.GEMINI_MODEL,
+        "openai_model": cfg.OPENAI_MODEL,
+        "openai_base_url": cfg.OPENAI_BASE_URL,
+        "gemini_api_key": cfg.GEMINI_API_KEY,
+        "openai_api_key": cfg.OPENAI_API_KEY,
+    }
+
+    try:
+        audit = audit_clip_for_publish(
+            video_path=mp4_path,
+            vtt_path=vtt_path if vtt_path.is_file() else None,
+            campaign=campaign,
+            caption=caption,
+            hashtags=hashtags,
+            clip_title=str(data.get("title") or clip_title),
+            run_ai=run_ai,
+            config=config_snapshot,
+        )
+    except Exception as exc:
+        return jsonify({"error": f"Gagal mengaudit klip: {exc}"}), 500
+
+    platform = str(data.get("platform") or "tiktok").strip().lower()
+    if bool(data.get("save_draft", True)):
+        clipper_store.upsert_publish_record({
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "campaign_id": resolved_campaign_id,
+            "platform": platform,
+            "caption": caption,
+            "hashtags": hashtags,
+            "audit_result": audit,
+        })
+
+    return jsonify({
+        "audit": audit,
+        "campaign": campaign,
+        "campaign_id": resolved_campaign_id,
+    })
+
+
+@app.route("/api/bgm", methods=["GET"])
+def api_list_bgm():
+    BGM_DIR.mkdir(parents=True, exist_ok=True)
+    tracks = list_bgm_files(BGM_DIR)
+    return jsonify({"tracks": tracks, "total": len(tracks)})
+
+
+@app.route("/api/bgm/<path:filename>", methods=["GET"])
+def api_serve_bgm(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        return jsonify({"error": "Nama file BGM tidak valid."}), 400
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_BGM_EXTENSIONS:
+        return jsonify({"error": "Format audio BGM tidak didukung."}), 403
+    return send_from_directory(str(BGM_DIR), filename, conditional=True)
+
+
+@app.route("/api/bgm/upload", methods=["POST"])
+def api_upload_bgm():
+    BGM_DIR.mkdir(parents=True, exist_ok=True)
+    if "bgm_file" not in request.files:
+        return jsonify({"error": "File BGM wajib diunggah (field: 'bgm_file')."}), 400
+
+    uploaded = request.files["bgm_file"]
+    if not uploaded.filename:
+        return jsonify({"error": "Nama file BGM kosong."}), 400
+
+    original_filename = secure_filename(uploaded.filename)
+    ext = Path(original_filename).suffix.lower()
+    if ext not in ALLOWED_BGM_EXTENSIONS:
+        return jsonify({"error": f"Ekstensi '{ext}' tidak didukung. Gunakan MP3, WAV, M4A, AAC, OGG, atau FLAC."}), 400
+
+    clean_stem = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(original_filename).stem)[:48] or "bgm_track"
+    unique_filename = f"{clean_stem}_{uuid.uuid4().hex[:6]}{ext}"
+    dest_path = BGM_DIR / unique_filename
+
+    try:
+        uploaded.save(str(dest_path))
+        size_bytes = dest_path.stat().st_size
+        if size_bytes <= 0 or size_bytes > 30 * 1024 * 1024:
+            dest_path.unlink(missing_ok=True)
+            return jsonify({"error": "Ukuran file BGM harus antara 1 byte hingga 30MB."}), 400
+
+        return jsonify({
+            "success": True,
+            "track": {
+                "filename": unique_filename,
+                "name": clean_stem.replace("_", " ").replace("-", " ").strip() or unique_filename,
+                "size_bytes": size_bytes,
+                "url": f"/api/bgm/{unique_filename}",
+            },
+        }), 201
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        return jsonify({"error": f"Gagal menyimpan file BGM: {exc}"}), 500
+
+
+@app.route("/api/bgm/<path:filename>", methods=["DELETE"])
+def api_delete_bgm(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        return jsonify({"error": "Nama file BGM tidak valid."}), 400
+    target = (BGM_DIR / filename).resolve()
+    try:
+        target.relative_to(BGM_DIR.resolve())
+    except ValueError:
+        return jsonify({"error": "Akses file BGM ditolak."}), 403
+    if not target.is_file():
+        return jsonify({"error": "File BGM tidak ditemukan."}), 404
+    target.unlink()
+    return jsonify({"success": True, "deleted_filename": filename})
+
+
+@app.route("/api/clips/mix-bgm", methods=["POST"])
+def api_mix_clip_bgm():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    session_folder = str(data.get("session_folder") or "").strip()
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+
+    clip_index, idx_err = _parse_positive_clip_index(data.get("clip_index"))
+    if idx_err or clip_index is None:
+        return jsonify({"error": idx_err or "clip_index tidak valid."}), 400
+
+    mp4_path = target_dir / f"short_{clip_index:02d}.mp4"
+    if not mp4_path.is_file():
+        return jsonify({"error": f"File klip short_{clip_index:02d}.mp4 tidak ditemukan."}), 404
+
+    raw_bgm = data.get("bgm_filename")
+    bgm_filename = str(raw_bgm).strip() if isinstance(raw_bgm, str) and raw_bgm.strip() else None
+
+    raw_vol = data.get("bgm_volume", 0.15)
+    if isinstance(raw_vol, bool):
+        return jsonify({"error": "bgm_volume harus berupa angka 0.01 sampai 1.0."}), 400
+    try:
+        bgm_volume = min(1.0, max(0.01, float(raw_vol)))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bgm_volume harus berupa angka 0.01 sampai 1.0."}), 400
+
+    bgm_path: Optional[Path] = None
+    if bgm_filename is not None:
+        if "/" in bgm_filename or "\\" in bgm_filename or ".." in bgm_filename:
+            return jsonify({"error": "Nama file BGM tidak valid."}), 400
+        bgm_path = (BGM_DIR / bgm_filename).resolve()
+        try:
+            bgm_path.relative_to(BGM_DIR.resolve())
+        except ValueError:
+            return jsonify({"error": "Akses file BGM ditolak."}), 403
+        if not bgm_path.is_file() or bgm_path.suffix.lower() not in ALLOWED_BGM_EXTENSIONS:
+            return jsonify({"error": "File BGM tidak ditemukan atau format tidak didukung."}), 404
+
+    allowed, err_msg = session_gate.register_editor_start(session_folder, clip_index)
+    if not allowed:
+        return jsonify({"error": err_msg or "Sesi sedang dalam proses penghapusan."}), 409
+
+    clip_lock = get_clip_lock(session_folder, clip_index)
+    if not clip_lock.acquire(timeout=30.0):
+        session_gate.unregister_editor_done(session_folder, clip_index)
+        return jsonify({"error": f"Klip #{clip_index} sedang diproses permintaan lain."}), 409
+
+    nobgm_backup = target_dir / f".nobgm_short_{clip_index:02d}.mp4"
+    staged_path = target_dir / f".tmp_bgm_short_{clip_index:02d}_{uuid.uuid4().hex[:6]}.mp4"
+
+    try:
+        if bgm_path is None:
+            if nobgm_backup.is_file():
+                shutil.copy2(str(nobgm_backup), str(staged_path))
+                os.replace(str(staged_path), str(mp4_path))
+                nobgm_backup.unlink(missing_ok=True)
+        else:
+            # Keep the original voice-only clip so re-mixing never layers BGM twice.
+            if not nobgm_backup.is_file():
+                shutil.copy2(str(mp4_path), str(nobgm_backup))
+            mix_bgm_to_video(
+                in_video_path=str(nobgm_backup),
+                out_video_path=str(staged_path),
+                bgm_path=str(bgm_path),
+                bgm_volume=bgm_volume,
+            )
+            os.replace(str(staged_path), str(mp4_path))
+
+        rev_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        web_url = f"/output/{session_folder}/short_{clip_index:02d}.mp4?v={rev_id}"
+        platform = str(data.get("platform") or "tiktok").strip().lower()
+        draft = clipper_store.upsert_publish_record({
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "platform": platform,
+            "bgm_filename": bgm_filename,
+            "bgm_volume": round(bgm_volume, 2),
+        })
+
+        return jsonify({
+            "success": True,
+            "web_url": web_url,
+            "rev_id": rev_id,
+            "size_bytes": mp4_path.stat().st_size,
+            "bgm_filename": bgm_filename,
+            "bgm_volume": round(bgm_volume, 2),
+            "draft": draft,
+        })
+    except Exception as exc:
+        staged_path.unlink(missing_ok=True)
+        return jsonify({"error": f"Gagal memproses BGM klip: {exc}"}), 500
+    finally:
+        try:
+            clip_lock.release()
+        finally:
+            session_gate.unregister_editor_done(session_folder, clip_index)
+
+
+@app.route("/api/publish-drafts/<session_folder>/<int:clip_index>", methods=["GET"])
+def api_get_publish_draft(session_folder: str, clip_index: int):
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+    if clip_index < 1:
+        return jsonify({"error": "clip_index harus >= 1."}), 400
+
+    platform = str(request.args.get("platform") or "tiktok").strip().lower()
+    draft = clipper_store.get_publish_record(session_folder, clip_index, platform=platform)
+    session_campaign_id, _ = _read_session_clip_context(target_dir, clip_index)
+    resolved_campaign_id = (draft.get("campaign_id") if draft else None) or session_campaign_id
+    campaign = clipper_store.get_campaign(resolved_campaign_id) if resolved_campaign_id else None
+
+    if not draft:
+        draft = {
+            "id": None,
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "campaign_id": resolved_campaign_id,
+            "account_id": None,
+            "platform": platform if platform in clipper_store.VALID_PUBLISH_PLATFORMS else "tiktok",
+            "caption": "",
+            "hashtags": list(campaign["required_hashtags"]) if campaign else [],
+            "bgm_filename": None,
+            "bgm_volume": 0.15,
+            "audit_result": {},
+            "publish_status": "draft",
+            "remote_publish_id": None,
+            "published_at": None,
+        }
+
+    return jsonify({
+        "draft": draft,
+        "campaign": campaign,
+    })
+
+
+@app.route("/api/publish-drafts/<session_folder>/<int:clip_index>", methods=["PUT"])
+def api_save_publish_draft(session_folder: str, clip_index: int):
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+    if clip_index < 1:
+        return jsonify({"error": "clip_index harus >= 1."}), 400
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    payload = {
+        **data,
+        "session_folder": session_folder,
+        "clip_index": clip_index,
+    }
+    try:
+        saved = clipper_store.upsert_publish_record(payload)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    campaign = clipper_store.get_campaign(saved["campaign_id"]) if saved.get("campaign_id") else None
+    return jsonify({"draft": saved, "campaign": campaign})
+
+
+def _render_oauth_callback_page(ok: bool, title: str, message: str, account: Optional[Dict[str, Any]] = None) -> Response:
+    import html as _html
+
+    safe_title = _html.escape(title)
+    safe_msg = _html.escape(message)
+    payload_json = json.dumps(
+        {"type": "tiktok-oauth-result", "success": ok, "message": message, "account": account},
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    accent = "#34d399" if ok else "#fb7185"
+    body = f"""<!doctype html>
+<html lang="id"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{safe_title}</title>
+<style>
+  body {{ margin:0; min-height:100dvh; display:grid; place-items:center; background:#09090b; color:#f4f4f5;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; padding:24px; }}
+  .box {{ max-width:420px; width:100%; background:#12121a; border:1px solid rgba(255,255,255,0.12);
+    border-radius:16px; padding:20px; text-align:center; }}
+  h1 {{ margin:0 0 8px; font-size:18px; color:{accent}; }}
+  p {{ margin:0 0 16px; font-size:13px; color:#d4d4d8; line-height:1.5; }}
+  button {{ min-height:44px; padding:0 18px; border-radius:10px; border:1px solid rgba(255,255,255,0.14);
+    background:#27272a; color:#fff; font-weight:600; cursor:pointer; }}
+</style></head>
+<body><main class="box">
+  <h1>{safe_title}</h1>
+  <p>{safe_msg}</p>
+  <button type="button" onclick="window.close()">Tutup Tab</button>
+</main>
+<script>
+  (function() {{
+    var data = {payload_json};
+    try {{
+      if (window.opener && !window.opener.closed) {{
+        window.opener.postMessage(data, "*");
+      }}
+    }} catch (e) {{}}
+    if (data.success) {{
+      setTimeout(function() {{ try {{ window.close(); }} catch (e) {{}} }}, 1400);
+    }}
+  }})();
+</script></body></html>"""
+    return Response(body, status=200 if ok else 400, mimetype="text/html")
+
+
+@app.route("/api/tunnel/status", methods=["GET"])
+def api_tunnel_status():
+    return jsonify(tunnel_manager.status())
+
+
+@app.route("/api/tunnel/start", methods=["POST"])
+def api_tunnel_start():
+    data = request.get_json(silent=True) or {}
+    port = data.get("port")
+    try:
+        status = tunnel_manager.start(port=int(port) if port else getattr(cfg, "PORT", 5001))
+        return jsonify(status)
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/tunnel/stop", methods=["POST"])
+def api_tunnel_stop():
+    return jsonify(tunnel_manager.stop())
+
+
+@app.route("/api/social/accounts", methods=["GET"])
+def api_list_social_accounts():
+    platform = request.args.get("platform")
+    accounts = clipper_store.list_social_accounts(platform=platform, include_tokens=False)
+    return jsonify({"accounts": accounts, "total": len(accounts)})
+
+
+@app.route("/api/social/accounts/<account_id>", methods=["PUT"])
+def api_update_social_account(account_id: str):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+    patch: Dict[str, Any] = {}
+    for key in ("label", "niche", "is_default"):
+        if key in data:
+            patch[key] = data[key]
+    if not patch:
+        return jsonify({"error": "Tidak ada field yang diperbarui."}), 400
+    updated = clipper_store.update_social_account(account_id, patch, include_tokens=False)
+    if not updated:
+        return jsonify({"error": "Akun medsos tidak ditemukan."}), 404
+    return jsonify({"account": updated})
+
+
+@app.route("/api/social/accounts/<account_id>", methods=["DELETE"])
+def api_delete_social_account(account_id: str):
+    deleted = clipper_store.delete_social_account(account_id)
+    if not deleted:
+        return jsonify({"error": "Akun medsos tidak ditemukan."}), 404
+    return jsonify({"deleted": True, "id": account_id})
+
+
+@app.route("/api/social/accounts/<account_id>/refresh", methods=["POST"])
+def api_refresh_social_account(account_id: str):
+    try:
+        refreshed = refresh_tiktok_token(account_id)
+        sanitized = clipper_store.get_social_account(refreshed["id"], include_tokens=False)
+        return jsonify({"account": sanitized})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/tiktok/auth-url", methods=["POST"])
+def api_tiktok_auth_url():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+    try:
+        result = start_tiktok_oauth(
+            redirect_uri=str(data.get("redirect_uri") or "").strip() or None,
+            label=str(data.get("label") or ""),
+            niche=str(data.get("niche") or ""),
+            auto_tunnel=bool(data.get("auto_tunnel", True)),
+            port=getattr(cfg, "PORT", 5001),
+        )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/tiktok/callback", methods=["GET"])
+def api_tiktok_oauth_callback():
+    code = str(request.args.get("code") or "").strip()
+    state = str(request.args.get("state") or "").strip()
+    error = str(request.args.get("error") or "").strip() or None
+    error_desc = str(request.args.get("error_description") or "").strip() or None
+    try:
+        account = complete_tiktok_oauth(
+            code=code,
+            state=state,
+            error=error,
+            error_description=error_desc,
+        )
+        return _render_oauth_callback_page(
+            ok=True,
+            title="Akun TikTok Terhubung",
+            message=f"Akun {account.get('label') or account.get('username')} berhasil disimpan. Kembali ke Reef Clipper Studio.",
+            account=account,
+        )
+    except (ValueError, RuntimeError) as exc:
+        return _render_oauth_callback_page(
+            ok=False,
+            title="Koneksi TikTok Gagal",
+            message=str(exc),
+        )
+
+
+@app.route("/api/publish/tiktok-draft", methods=["POST"])
+def api_publish_tiktok_draft():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    session_folder = str(data.get("session_folder") or "").strip()
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+
+    clip_index, idx_err = _parse_positive_clip_index(data.get("clip_index"))
+    if idx_err or clip_index is None:
+        return jsonify({"error": idx_err or "clip_index tidak valid."}), 400
+
+    mp4_path = target_dir / f"short_{clip_index:02d}.mp4"
+    if not mp4_path.is_file():
+        return jsonify({"error": f"File klip short_{clip_index:02d}.mp4 tidak ditemukan."}), 404
+
+    account_id = str(data.get("account_id") or "").strip() or None
+    campaign_id = str(data.get("campaign_id") or "").strip() or None
+    caption = str(data.get("caption") or "")
+    raw_tags = data.get("hashtags")
+    hashtags = raw_tags if isinstance(raw_tags, list) else []
+
+    try:
+        result = publish_video_to_tiktok_inbox(
+            video_path=mp4_path,
+            account_id=account_id,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        clipper_store.upsert_publish_record({
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "campaign_id": campaign_id,
+            "account_id": account_id,
+            "platform": "tiktok",
+            "caption": caption,
+            "hashtags": hashtags,
+            "publish_status": "failed",
+        })
+        return jsonify({"error": str(exc)}), 502
+
+    saved_draft = clipper_store.upsert_publish_record({
+        "session_folder": session_folder,
+        "clip_index": clip_index,
+        "campaign_id": campaign_id,
+        "account_id": result["account_id"],
+        "platform": "tiktok",
+        "caption": caption,
+        "hashtags": hashtags,
+        "publish_status": "published",
+        "remote_publish_id": result["publish_id"],
+        "published_at": datetime.now().astimezone().isoformat(),
+    })
+    return jsonify({"success": True, **result, "draft": saved_draft})
+
+
+@app.route("/api/publish/qr-transfer", methods=["POST"])
+def api_publish_qr_transfer():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    session_folder = str(data.get("session_folder") or "").strip()
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+
+    clip_index, idx_err = _parse_positive_clip_index(data.get("clip_index"))
+    if idx_err or clip_index is None:
+        return jsonify({"error": idx_err or "clip_index tidak valid."}), 400
+
+    mp4_path = target_dir / f"short_{clip_index:02d}.mp4"
+    if not mp4_path.is_file():
+        return jsonify({"error": f"File klip short_{clip_index:02d}.mp4 tidak ditemukan."}), 404
+
+    _, session_title = _read_session_clip_context(target_dir, clip_index)
+    raw_tags = data.get("hashtags")
+    hashtags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+    use_tunnel = bool(data.get("use_tunnel", False))
+    bind_host = os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1"
+
+    try:
+        transfer = create_qr_transfer(
+            session_folder=session_folder,
+            clip_index=clip_index,
+            video_path=mp4_path,
+            caption=str(data.get("caption") or ""),
+            hashtags=hashtags,
+            title=str(data.get("title") or session_title or f"Klip #{clip_index}"),
+            port=getattr(cfg, "PORT", 5001),
+            use_tunnel=use_tunnel,
+            bind_host=bind_host,
+        )
+        return jsonify(transfer)
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/share/<token>", methods=["GET"])
+def public_share_page(token: str):
+    entry = share_token_store.get(token)
+    if not entry or not Path(entry["video_path"]).is_file():
+        return Response(
+            "<!doctype html><html lang='id'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<body style='background:#09090b;color:#f4f4f5;font-family:sans-serif;padding:24px;text-align:center;'>"
+            "<h2>Tautan transfer kadaluarsa</h2><p>Buat ulang QR Transfer dari Reef Clipper Studio di PC.</p></body></html>",
+            status=404,
+            mimetype="text/html",
+        )
+    return Response(render_mobile_transfer_html(entry), status=200, mimetype="text/html")
+
+
+@app.route("/share/<token>/video", methods=["GET"])
+def public_share_video(token: str):
+    entry = share_token_store.get(token)
+    if not entry:
+        return jsonify({"error": "Tautan transfer tidak ditemukan atau sudah kadaluarsa."}), 404
+    video_path = Path(entry["video_path"])
+    if not video_path.is_file():
+        return jsonify({"error": "File video sudah tidak tersedia."}), 404
+    return send_file(video_path, mimetype="video/mp4", conditional=True)
+
+
+@app.route("/share/<token>/download", methods=["GET"])
+def public_share_download(token: str):
+    entry = share_token_store.get(token)
+    if not entry:
+        return jsonify({"error": "Tautan transfer tidak ditemukan atau sudah kadaluarsa."}), 404
+    video_path = Path(entry["video_path"])
+    if not video_path.is_file():
+        return jsonify({"error": "File video sudah tidak tersedia."}), 404
+    return send_file(
+        video_path,
+        mimetype="video/mp4",
+        as_attachment=True,
+        download_name=entry["filename"],
+    )
+
+
 @app.errorhandler(500)
 def internal_server_error_handler(e):
     import traceback
@@ -3015,7 +3932,7 @@ def unhandled_exception_handler(e):
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
-    port = int(os.getenv("PORT", 5000))
+    port = int(os.getenv("PORT", str(getattr(cfg, "PORT", 5001))))
     print(f"\n=======================================================")
     print(f"🚀 AI YouTube Shorts Generator Web UI is starting!")
     print(f"👉 Open in browser: http://{host}:{port}")

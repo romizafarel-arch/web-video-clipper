@@ -15,6 +15,11 @@ export interface AppConfig {
   gemini_key_masked?: string;
   openai_key_masked?: string;
   muapi_key_masked?: string;
+  has_tiktok_credentials?: boolean;
+  tiktok_client_key_masked?: string;
+  tiktok_client_secret_masked?: string;
+  tiktok_redirect_uri?: string;
+  tiktok_scopes?: string;
 }
 
 export type FramingMode = 'podcast' | 'single' | 'center' | 'gaming' | 'dual';
@@ -177,6 +182,7 @@ export interface SessionAnalysis {
   num_clips: number | null;
   duration: number | null;
   source_available: boolean;
+  campaign_id?: string | null;
   highlights: ReviewHighlight[];
 }
 
@@ -272,6 +278,7 @@ export interface GeneratePayload {
   cookies_file?: File;
   enable_sfx?: boolean;
   remove_silence?: boolean;
+  campaign_id?: string;
 }
 
 export interface GeneratedShort {
@@ -507,5 +514,346 @@ export interface FontItem {
   isCustom?: boolean;
   fileName?: string;
   url?: string;
+}
+
+export type AppViewMode = 'campaigns' | 'clipper' | 'studio';
+
+export type CampaignPlatform =
+  | 'motion_klip'
+  | 'ternakklip'
+  | 'ayoklip'
+  | 'konten_com'
+  | 'clippo'
+  | 'catrova'
+  | 'discord'
+  | 'lainnya';
+
+export type ProfitTier = 'green' | 'yellow' | 'red';
+
+export type CampaignStatus = 'active' | 'working' | 'completed' | 'archived';
+
+export interface Campaign {
+  id: string;
+  platform: CampaignPlatform;
+  external_id?: string | null;
+  title: string;
+  creator_name: string;
+  source_url: string;
+  cpm_idr: number;
+  total_budget_idr: number;
+  remaining_budget_pct: number;
+  per_clip_cap_idr: number;
+  competitor_count: number;
+  deadline_at: string | null;
+  min_duration_sec: number;
+  max_duration_sec: number;
+  required_hashtags: string[];
+  forbidden_rules: string;
+  sound_note: string;
+  raw_brief: string;
+  profit_score: number;
+  profit_tier: ProfitTier;
+  score_reasons: string[];
+  status: CampaignStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CampaignInput {
+  id?: string;
+  platform: CampaignPlatform;
+  external_id?: string | null;
+  title: string;
+  creator_name?: string;
+  source_url?: string;
+  cpm_idr: number;
+  total_budget_idr?: number;
+  remaining_budget_pct: number;
+  per_clip_cap_idr?: number;
+  competitor_count?: number;
+  deadline_at?: string | null;
+  min_duration_sec?: number;
+  max_duration_sec?: number;
+  required_hashtags?: string[];
+  forbidden_rules?: string;
+  sound_note?: string;
+  raw_brief?: string;
+  status?: CampaignStatus;
+}
+
+export interface CampaignParsePayload {
+  raw_text: string;
+  image_base64?: string;
+  platform_hint?: CampaignPlatform | '';
+  save?: boolean;
+}
+
+export interface CampaignDraft extends CampaignInput {
+  creator_name: string;
+  source_url: string;
+  total_budget_idr: number;
+  per_clip_cap_idr: number;
+  competitor_count: number;
+  deadline_at: string | null;
+  min_duration_sec: number;
+  max_duration_sec: number;
+  required_hashtags: string[];
+  forbidden_rules: string;
+  sound_note: string;
+  raw_brief: string;
+  profit_score: number;
+  profit_tier: ProfitTier;
+  score_reasons: string[];
+}
+
+export interface CampaignParseResponse {
+  campaign: CampaignDraft;
+  saved: boolean;
+}
+
+export type SyncPlatformId = 'motion_klip' | 'ternakklip';
+
+export type CampaignSyncStatusCode =
+  | 'ok'
+  | 'login_required'
+  | 'blocked_challenge'
+  | 'playwright_missing'
+  | 'busy'
+  | 'empty'
+  | 'error';
+
+export interface CampaignSyncPlatformInfo {
+  id: SyncPlatformId;
+  label: string;
+  default_url: string;
+}
+
+export interface CampaignSyncStatusResponse {
+  playwright_installed: boolean;
+  profile_exists: boolean;
+  profile_dir: string;
+  login_browser_open: boolean;
+  login_platform: SyncPlatformId | null;
+  last_login_error: string | null;
+  platforms: CampaignSyncPlatformInfo[];
+  install_hint: string;
+}
+
+export interface CampaignSyncLoginResponse {
+  status: 'browser_opened' | 'playwright_missing' | 'busy';
+  platform: SyncPlatformId;
+  platform_label: string;
+  target_url: string;
+  profile_dir?: string;
+  message: string;
+  install_hint?: string;
+}
+
+export interface CampaignSyncResult {
+  status: CampaignSyncStatusCode;
+  platform: SyncPlatformId;
+  platform_label: string;
+  target_url: string;
+  final_url: string;
+  extraction_mode: 'selector' | 'llm_fallback' | 'none';
+  synced_count: number;
+  created_count: number;
+  updated_count: number;
+  campaigns: Campaign[];
+  message: string;
+  install_hint?: string;
+}
+
+export type PublishPlatform = 'tiktok' | 'instagram' | 'youtube';
+export type PublishStatus = 'draft' | 'queued' | 'published' | 'failed';
+export type AuditReadiness = 'ready' | 'needs_fix' | 'blocked';
+export type AuditCheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface AuditCheckItem {
+  id: string;
+  label: string;
+  status: AuditCheckStatus;
+  detail: string;
+}
+
+export interface ClipAuditMetadata {
+  duration_sec: number;
+  width: number;
+  height: number;
+  video_codec: string;
+  audio_codec: string;
+  has_audio: boolean;
+  faststart: boolean;
+  intro_dead_air_sec: number;
+  size_bytes: number;
+}
+
+export interface ClipAuditResult {
+  readiness: AuditReadiness;
+  score: number;
+  metadata: ClipAuditMetadata;
+  checks: AuditCheckItem[];
+  hook_audit: {
+    first_3s_text: string;
+    score: number | null;
+    verdict: 'kuat' | 'cukup' | 'lemah' | null;
+    feedback: string;
+  };
+  brief_audit: {
+    compliance: 'patuh' | 'perlu_cek' | 'melanggar';
+    notes: string[];
+  };
+  caption_suggestions: string[];
+  missing_hashtags: string[];
+  ai_used: boolean;
+  ai_error: string | null;
+}
+
+export interface BgmTrack {
+  filename: string;
+  name: string;
+  size_bytes: number;
+  url: string;
+}
+
+export interface PublishDraft {
+  id: string | null;
+  session_folder: string;
+  clip_index: number;
+  campaign_id: string | null;
+  account_id: string | null;
+  platform: PublishPlatform;
+  caption: string;
+  hashtags: string[];
+  bgm_filename: string | null;
+  bgm_volume: number;
+  audit_result: Partial<ClipAuditResult>;
+  publish_status: PublishStatus;
+  remote_publish_id: string | null;
+  published_at: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AuditClipPayload {
+  session_folder: string;
+  clip_index: number;
+  campaign_id?: string | null;
+  platform?: PublishPlatform;
+  caption?: string;
+  hashtags?: string[];
+  title?: string;
+  run_ai?: boolean;
+  save_draft?: boolean;
+}
+
+export interface AuditClipResponse {
+  audit: ClipAuditResult;
+  campaign: Campaign | null;
+  campaign_id: string | null;
+}
+
+export interface MixBgmPayload {
+  session_folder: string;
+  clip_index: number;
+  bgm_filename: string | null;
+  bgm_volume?: number;
+  platform?: PublishPlatform;
+}
+
+export interface MixBgmResponse {
+  success: boolean;
+  web_url: string;
+  rev_id: string;
+  size_bytes: number;
+  bgm_filename: string | null;
+  bgm_volume: number;
+  draft: PublishDraft;
+}
+
+export type SocialTokenStatus = 'valid' | 'expiring' | 'expired' | 'missing';
+
+export interface SocialAccount {
+  id: string;
+  platform: PublishPlatform;
+  label: string;
+  niche: string;
+  external_user_id: string | null;
+  username: string;
+  token_expires_at: string | null;
+  refresh_expires_at: string | null;
+  is_default: boolean;
+  has_access_token: boolean;
+  has_refresh_token: boolean;
+  token_status: SocialTokenStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TunnelStatus {
+  running: boolean;
+  public_url: string | null;
+  port: number | null;
+  pid: number | null;
+  started_at: string | null;
+  binary_available: boolean;
+  binary_path: string;
+  last_error: string | null;
+}
+
+export interface TikTokAuthStartResponse {
+  auth_url: string;
+  redirect_uri: string;
+  state: string;
+  scopes: string;
+  tunnel_url: string | null;
+  expires_in_sec: number;
+}
+
+export interface PublishTikTokDraftPayload {
+  session_folder: string;
+  clip_index: number;
+  account_id?: string | null;
+  campaign_id?: string | null;
+  caption?: string;
+  hashtags?: string[];
+}
+
+export interface PublishTikTokDraftResponse {
+  success: boolean;
+  publish_id: string;
+  status: string;
+  account_id: string;
+  account_label: string;
+  username: string;
+  uploaded_bytes: number;
+  total_chunks: number;
+  chunk_size: number;
+  message: string;
+  draft: PublishDraft;
+}
+
+export interface QrTransferPayload {
+  session_folder: string;
+  clip_index: number;
+  caption?: string;
+  hashtags?: string[];
+  title?: string;
+  use_tunnel?: boolean;
+}
+
+export interface QrTransferResponse {
+  token: string;
+  mode: 'lan' | 'tunnel';
+  share_url: string;
+  lan_url: string;
+  tunnel_url: string | null;
+  download_url: string;
+  qr_data_uri: string;
+  expires_at: string;
+  ttl_seconds: number;
+  publish_pack_text: string;
+  filename: string;
+  lan_warning: string | null;
 }
 

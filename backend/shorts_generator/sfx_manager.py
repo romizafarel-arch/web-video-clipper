@@ -3,6 +3,7 @@
 Injects subtle, high-impact sound effects (whoosh, pop, ding) synchronized
 with subtitle emphasis words and scene transitions via FFmpeg amix.
 """
+import json
 import math
 import os
 import re
@@ -17,6 +18,8 @@ import numpy as np
 from .job_manager import log_job_message
 
 SFX_DIR = Path(__file__).resolve().parent.parent / "assets" / "sfx"
+BGM_DIR = Path(__file__).resolve().parent.parent / "assets" / "bgm"
+ALLOWED_BGM_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 
 
 def ensure_default_sfx() -> Dict[str, str]:
@@ -200,3 +203,129 @@ def apply_sfx_to_video(
     except Exception as e:
         log_job_message(f"[sfx] Warning: Could not mix SFX ({e}), fallback to original audio.", job_ctx=job_ctx)
         return in_video_path
+
+
+def list_bgm_files(bgm_dir: Optional[Path | str] = None) -> List[Dict[str, Any]]:
+    target_dir = Path(bgm_dir) if bgm_dir is not None else BGM_DIR
+    if not target_dir.exists():
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in sorted(target_dir.iterdir(), key=lambda p: p.name.lower()):
+        if entry.is_file() and entry.suffix.lower() in ALLOWED_BGM_EXTENSIONS:
+            items.append({
+                "filename": entry.name,
+                "name": entry.stem.replace("_", " ").replace("-", " ").strip() or entry.name,
+                "size_bytes": entry.stat().st_size,
+                "url": f"/api/bgm/{entry.name}",
+            })
+    return items
+
+
+def _probe_video_audio_info(video_path: str) -> Tuple[float, bool]:
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration:stream=codec_type",
+        "-of", "json",
+        video_path,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"ffprobe gagal membaca video: {(res.stderr or '').strip()}")
+    payload = json.loads(res.stdout or "{}")
+    raw_dur = (payload.get("format") or {}).get("duration")
+    try:
+        duration = float(raw_dur)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Durasi video tidak valid saat membaca metadata.") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("Durasi video harus lebih besar dari 0 detik.")
+    streams = payload.get("streams") or []
+    has_audio = any(isinstance(s, dict) and s.get("codec_type") == "audio" for s in streams)
+    return duration, has_audio
+
+
+def mix_bgm_to_video(
+    in_video_path: str,
+    out_video_path: str,
+    bgm_path: str,
+    bgm_volume: float = 0.15,
+    fade_in_sec: float = 0.5,
+    fade_out_sec: float = 1.5,
+    job_ctx: Optional[Any] = None,
+) -> str:
+    """Loop and mix local BGM under video audio without re-encoding video stream."""
+    in_path = Path(in_video_path).resolve()
+    out_path = Path(out_video_path).resolve()
+    music_path = Path(bgm_path).resolve()
+
+    if not in_path.is_file():
+        raise FileNotFoundError(f"File video tidak ditemukan: {in_path}")
+    if not music_path.is_file():
+        raise FileNotFoundError(f"File BGM tidak ditemukan: {music_path}")
+
+    vol = min(1.0, max(0.01, float(bgm_volume)))
+    duration, has_audio = _probe_video_audio_info(str(in_path))
+
+    # Clamp fades so very short clips never get negative fade-out start times.
+    eff_fade_in = min(max(0.0, float(fade_in_sec)), duration * 0.25)
+    eff_fade_out = min(max(0.0, float(fade_out_sec)), duration * 0.35)
+    fade_out_start = max(0.0, duration - eff_fade_out)
+
+    bgm_filters = [
+        f"atrim=0:{duration:.3f}",
+        "asetpts=PTS-STARTPTS",
+        f"volume={vol:.3f}",
+    ]
+    if eff_fade_in > 0.01:
+        bgm_filters.append(f"afade=t=in:st=0:d={eff_fade_in:.3f}")
+    if eff_fade_out > 0.01:
+        bgm_filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={eff_fade_out:.3f}")
+
+    bgm_chain = f"[1:a]{','.join(bgm_filters)}[bgm]"
+    if has_audio:
+        # normalize=0 keeps original speech volume intact instead of halving it.
+        filter_complex = (
+            f"{bgm_chain};"
+            "[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+    else:
+        filter_complex = f"[1:a]{','.join(bgm_filters)}[aout]"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    in_place = in_path == out_path
+    target_path = out_path.with_name(f".bgm_tmp_{out_path.stem}_{int(time.time() * 1000)}.mp4") if in_place else out_path
+
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-i", str(in_path),
+        "-stream_loop", "-1", "-i", str(music_path),
+        "-filter_complex", filter_complex,
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart",
+        "-shortest",
+        str(target_path),
+    ]
+
+    log_job_message(
+        f"[bgm] Mixing '{music_path.name}' (vol={vol:.2f}) onto '{in_path.name}' with -c:v copy",
+        job_ctx=job_ctx,
+    )
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not target_path.is_file() or target_path.stat().st_size < 1024:
+            err_detail = (res.stderr or "").strip() or "Output video kosong."
+            raise RuntimeError(f"FFmpeg gagal mencampur BGM: {err_detail}")
+        if in_place:
+            os.replace(str(target_path), str(out_path))
+        return str(out_path)
+    except Exception:
+        if in_place and target_path.exists():
+            try:
+                target_path.unlink()
+            except OSError:
+                pass
+        raise

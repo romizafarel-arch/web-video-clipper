@@ -1,18 +1,41 @@
 import type {
   AllModelsResponse,
   AppConfig,
+  AuditClipPayload,
+  AuditClipResponse,
+  BgmTrack,
+  Campaign,
+  CampaignInput,
+  CampaignParsePayload,
+  CampaignParseResponse,
+  CampaignPlatform,
+  CampaignSyncLoginResponse,
+  CampaignSyncResult,
+  CampaignSyncStatusResponse,
+  SyncPlatformId,
   GeneratePayload,
   JobState,
   HistoryResponse,
   ActiveJobResponse,
+  MixBgmPayload,
+  MixBgmResponse,
   ModelOption,
   ModelsResponse,
   ModelTestResponse,
   EditClipPayload,
   EditClipResponse,
   ClipTranscriptResponse,
+  PublishDraft,
+  PublishPlatform,
+  PublishTikTokDraftPayload,
+  PublishTikTokDraftResponse,
+  QrTransferPayload,
+  QrTransferResponse,
   RenderSessionPayload,
   SessionAnalysis,
+  SocialAccount,
+  TikTokAuthStartResponse,
+  TunnelStatus,
 } from '../types';
 
 export async function fetchConfig(): Promise<AppConfig> {
@@ -270,6 +293,371 @@ export async function fetchAvailableFonts(): Promise<{
     throw new Error('Gagal mengambil daftar font');
   }
   return res.json();
+}
+
+export const CAMPAIGN_PLATFORM_OPTIONS: ReadonlyArray<{ value: CampaignPlatform; label: string }> = [
+  { value: 'motion_klip', label: 'Motion Klip' },
+  { value: 'ternakklip', label: 'TernakKlip' },
+  { value: 'ayoklip', label: 'AyoKlip' },
+  { value: 'konten_com', label: 'Konten.com' },
+  { value: 'clippo', label: 'Clippo' },
+  { value: 'catrova', label: 'Catrova' },
+  { value: 'discord', label: 'Discord' },
+  { value: 'lainnya', label: 'Lainnya' },
+];
+
+export function formatPlatformLabel(platform: CampaignPlatform | string): string {
+  const found = CAMPAIGN_PLATFORM_OPTIONS.find((item) => item.value === platform);
+  return found ? found.label : 'Lainnya';
+}
+
+export function formatIdr(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return 'Rp0';
+  return `Rp${Math.round(amount).toLocaleString('id-ID')}`;
+}
+
+export async function fetchCampaigns(params?: {
+  status?: string;
+  platform?: string;
+}): Promise<{ campaigns: Campaign[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.platform) qs.set('platform', params.platform);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetch(`/api/campaigns${suffix}`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat daftar campaign.');
+  }
+  return {
+    campaigns: Array.isArray(data.campaigns) ? (data.campaigns as Campaign[]) : [],
+    total: typeof data.total === 'number' ? data.total : 0,
+  };
+}
+
+export async function parseCampaignBrief(
+  payload: CampaignParsePayload
+): Promise<CampaignParseResponse> {
+  const res = await fetch('/api/campaigns/parse', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membaca brief campaign.');
+  }
+  return data as CampaignParseResponse;
+}
+
+export async function createCampaign(payload: CampaignInput): Promise<Campaign> {
+  const res = await fetch('/api/campaigns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menyimpan campaign.');
+  }
+  return data.campaign as Campaign;
+}
+
+export async function updateCampaign(
+  campaignId: string,
+  patch: Partial<CampaignInput>
+): Promise<Campaign> {
+  const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memperbarui campaign.');
+  }
+  return data.campaign as Campaign;
+}
+
+export async function deleteCampaign(
+  campaignId: string
+): Promise<{ success: boolean; deleted_id: string }> {
+  const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menghapus campaign.');
+  }
+  return data as { success: boolean; deleted_id: string };
+}
+
+export async function fetchCampaignSyncStatus(): Promise<CampaignSyncStatusResponse> {
+  const res = await fetch('/api/campaigns/sync/status');
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memeriksa status sync browser.');
+  }
+  return data as CampaignSyncStatusResponse;
+}
+
+export async function openCampaignSyncLoginBrowser(payload: {
+  platform: SyncPlatformId;
+  url?: string;
+}): Promise<CampaignSyncLoginResponse> {
+  const res = await fetch('/api/campaigns/sync/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membuka browser login.');
+  }
+  return data as CampaignSyncLoginResponse;
+}
+
+export async function runCampaignSync(payload: {
+  platform: SyncPlatformId;
+  url?: string;
+  max_items?: number;
+}): Promise<CampaignSyncResult> {
+  const res = await fetch('/api/campaigns/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menjalankan sync campaign.');
+  }
+  return data as CampaignSyncResult;
+}
+
+export async function auditClip(payload: AuditClipPayload): Promise<AuditClipResponse> {
+  const res = await fetch('/api/clips/audit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mengaudit klip.');
+  }
+  return data as AuditClipResponse;
+}
+
+export async function fetchBgmTracks(): Promise<{ tracks: BgmTrack[]; total: number }> {
+  const res = await fetch('/api/bgm');
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat daftar BGM lokal.');
+  }
+  return {
+    tracks: Array.isArray(data.tracks) ? (data.tracks as BgmTrack[]) : [],
+    total: typeof data.total === 'number' ? data.total : 0,
+  };
+}
+
+export async function uploadBgmTrack(file: File): Promise<BgmTrack> {
+  const formData = new FormData();
+  formData.append('bgm_file', file);
+  const res = await fetch('/api/bgm/upload', {
+    method: 'POST',
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mengunggah file BGM.');
+  }
+  return data.track as BgmTrack;
+}
+
+export async function deleteBgmTrack(filename: string): Promise<{ success: boolean; deleted_filename: string }> {
+  const res = await fetch(`/api/bgm/${encodeURIComponent(filename)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menghapus file BGM.');
+  }
+  return data as { success: boolean; deleted_filename: string };
+}
+
+export async function mixClipBgm(payload: MixBgmPayload): Promise<MixBgmResponse> {
+  const res = await fetch('/api/clips/mix-bgm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mencampur BGM ke video.');
+  }
+  return data as MixBgmResponse;
+}
+
+export async function fetchPublishDraft(
+  sessionFolder: string,
+  clipIndex: number,
+  platform: PublishPlatform = 'tiktok'
+): Promise<{ draft: PublishDraft; campaign: Campaign | null }> {
+  const qs = new URLSearchParams({ platform });
+  const res = await fetch(
+    `/api/publish-drafts/${encodeURIComponent(sessionFolder)}/${clipIndex}?${qs.toString()}`
+  );
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat draft publish.');
+  }
+  return data as { draft: PublishDraft; campaign: Campaign | null };
+}
+
+export async function savePublishDraft(
+  sessionFolder: string,
+  clipIndex: number,
+  payload: Partial<PublishDraft>
+): Promise<{ draft: PublishDraft; campaign: Campaign | null }> {
+  const res = await fetch(
+    `/api/publish-drafts/${encodeURIComponent(sessionFolder)}/${clipIndex}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menyimpan draft publish.');
+  }
+  return data as { draft: PublishDraft; campaign: Campaign | null };
+}
+
+export async function fetchTunnelStatus(): Promise<TunnelStatus> {
+  const res = await fetch('/api/tunnel/status');
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memeriksa status tunnel cloudflared.');
+  }
+  return data as TunnelStatus;
+}
+
+export async function startTunnel(port?: number): Promise<TunnelStatus> {
+  const res = await fetch('/api/tunnel/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(port ? { port } : {}),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menyalakan tunnel cloudflared.');
+  }
+  return data as TunnelStatus;
+}
+
+export async function stopTunnel(): Promise<TunnelStatus> {
+  const res = await fetch('/api/tunnel/stop', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mematikan tunnel cloudflared.');
+  }
+  return data as TunnelStatus;
+}
+
+export async function fetchSocialAccounts(
+  platform?: PublishPlatform
+): Promise<{ accounts: SocialAccount[]; total: number }> {
+  const qs = platform ? `?${new URLSearchParams({ platform }).toString()}` : '';
+  const res = await fetch(`/api/social/accounts${qs}`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat daftar akun media sosial.');
+  }
+  return data as { accounts: SocialAccount[]; total: number };
+}
+
+export async function updateSocialAccount(
+  accountId: string,
+  patch: { label?: string; niche?: string; is_default?: boolean }
+): Promise<{ account: SocialAccount }> {
+  const res = await fetch(`/api/social/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memperbarui akun media sosial.');
+  }
+  return data as { account: SocialAccount };
+}
+
+export async function deleteSocialAccount(accountId: string): Promise<{ deleted: boolean; id: string }> {
+  const res = await fetch(`/api/social/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memutus akun media sosial.');
+  }
+  return data as { deleted: boolean; id: string };
+}
+
+export async function refreshSocialAccountToken(accountId: string): Promise<{ account: SocialAccount }> {
+  const res = await fetch(`/api/social/accounts/${encodeURIComponent(accountId)}/refresh`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memperbarui token akun TikTok.');
+  }
+  return data as { account: SocialAccount };
+}
+
+export async function startTikTokOAuth(payload?: {
+  redirect_uri?: string;
+  label?: string;
+  niche?: string;
+  auto_tunnel?: boolean;
+}): Promise<TikTokAuthStartResponse> {
+  const res = await fetch('/api/social/tiktok/auth-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membuat tautan otorisasi TikTok.');
+  }
+  return data as TikTokAuthStartResponse;
+}
+
+export async function publishTikTokDraft(
+  payload: PublishTikTokDraftPayload
+): Promise<PublishTikTokDraftResponse> {
+  const res = await fetch('/api/publish/tiktok-draft', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mengirim klip ke TikTok Draft.');
+  }
+  return data as PublishTikTokDraftResponse;
+}
+
+export async function createQrTransfer(payload: QrTransferPayload): Promise<QrTransferResponse> {
+  const res = await fetch('/api/publish/qr-transfer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membuat QR transfer ke HP.');
+  }
+  return data as QrTransferResponse;
 }
 
 
