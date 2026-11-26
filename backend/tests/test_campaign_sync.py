@@ -359,3 +359,130 @@ def test_flask_sync_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     bad_max = client.post("/api/campaigns/sync", json={"platform": "ternakklip", "max_items": "abc"})
     assert bad_max.status_code == 400
+
+
+def test_learned_post_login_url_reused_when_no_override(tmp_path: Path):
+    profile_dir = tmp_path / ".playwright_profile"
+    db_file = tmp_path / "learned.db"
+
+    assert campaign_sync._is_usable_post_login_url(
+        "https://motionklip.online/campaigns",
+        "https://motionklip.online",
+    )
+    assert not campaign_sync._is_usable_post_login_url(
+        "https://motionklip.online/login",
+        "https://motionklip.online",
+    )
+    assert not campaign_sync._is_usable_post_login_url(
+        "https://accounts.google.com/signin",
+        "https://motionklip.online",
+    )
+
+    campaign_sync._save_learned_sync_url(
+        profile_dir,
+        "motion_klip",
+        "https://motionklip.online/dashboard/campaigns",
+    )
+
+    seen_urls = []
+
+    def fake_fetch(meta, resolved_url, prof, max_items=100):
+        seen_urls.append((resolved_url, max_items))
+        return {
+            "final_url": resolved_url,
+            "title": "Dashboard",
+            "body_text": "Campaign",
+            "cards": [],
+        }
+
+    campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=fake_fetch,
+    )
+    assert seen_urls == [("https://motionklip.online/dashboard/campaigns", 100)]
+
+    campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        target_url="https://motionklip.online/custom",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=fake_fetch,
+    )
+    assert seen_urls[-1] == ("https://motionklip.online/custom", 100)
+
+
+def test_motion_klip_explore_progress_bar_budget_creators_and_discord_href(tmp_path: Path):
+    db_file = tmp_path / "mk_explore.db"
+    profile_dir = tmp_path / ".playwright_profile"
+
+    # Stale root landing URL in last_urls.json must not override /explore default
+    campaign_sync._save_learned_sync_url(profile_dir, "motion_klip", "https://www.motionklip.online/")
+    meta = campaign_sync._resolve_platform_meta("motion_klip")
+    assert campaign_sync._read_learned_sync_url(profile_dir, "motion_klip", base_url=meta["resolved_url"]) is None
+
+    snapshot = {
+        "final_url": "https://www.motionklip.online/explore",
+        "title": "Explore Campaign — Motion Klip",
+        "body_text": "Explore Campaigns",
+        "cards": [
+            {
+                "data_id": "",
+                "title": "Windah Campaign is Back",
+                "creator_name": "Windah Basudara",
+                "href": "https://discord.gg/motionklip",
+                "source_url": "",
+                "progress_pct": 82,
+                "competitor_count": 220,
+                "text": (
+                    "Clipping\nCreator\n🔥 Hot\nWindah Basudara\n"
+                    "Windah Campaign is Back\n"
+                    "Budget terpakai\nRp 20jt\n"
+                    "CPM\nRp 6.000/1k views\n220\nGabung Campaign"
+                ),
+            },
+            {
+                "data_id": "",
+                "title": "Velixir x Windah",
+                "creator_name": "Velixir Parfums",
+                "href": "https://discord.gg/motionklip",
+                "source_url": "",
+                "progress_pct": None,
+                "competitor_count": None,
+                "text": (
+                    "Clipping\nBrand\nVelixir Parfums\nVelixir x Windah\n"
+                    "CPM\nRp 5.500/1k views\n"
+                    "Total Hadiah\nRp 18jt\n"
+                    "Creators\n150"
+                ),
+            },
+        ],
+    }
+
+    res = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *args, **kwargs: snapshot,
+    )
+    assert res["status"] == "ok"
+    assert res["created_count"] == 2
+
+    rows = {r["title"]: r for r in clipper_store.list_campaigns(platform="motion_klip", db_path=db_file)}
+    assert len(rows) == 2
+
+    windah = rows["Windah Campaign is Back"]
+    assert windah["creator_name"] == "Windah Basudara"
+    assert windah["total_budget_idr"] == 20_000_000
+    assert windah["remaining_budget_pct"] == 18.0
+    assert windah["competitor_count"] == 220
+    assert windah["source_url"] == ""
+    assert windah["profit_tier"] == "yellow"
+
+    velixir = rows["Velixir x Windah"]
+    assert velixir["creator_name"] == "Velixir Parfums"
+    assert velixir["total_budget_idr"] == 18_000_000
+    assert velixir["competitor_count"] == 150
+    assert velixir["source_url"] == ""
+    assert any("tidak tercantum" in r.lower() for r in velixir["score_reasons"])

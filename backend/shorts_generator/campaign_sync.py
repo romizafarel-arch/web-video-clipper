@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import threading
@@ -41,7 +42,7 @@ SUPPORTED_SYNC_PLATFORMS: Dict[str, Dict[str, Any]] = {
         "id": "motion_klip",
         "label": "Motion Klip",
         "env_var": "CAMPAIGN_SYNC_MOTION_KLIP_URL",
-        "default_url": "https://motionklip.online",
+        "default_url": "https://www.motionklip.online/explore",
         "card_selectors": [
             "[data-campaign-id]",
             "[data-testid*='campaign']",
@@ -220,18 +221,56 @@ def detect_access_block(url: str, title: str, body_text: str) -> Optional[Dict[s
     return None
 
 
-def _build_external_id(platform: str, data_id: str, href: str, title: str) -> str:
+_EXTERNAL_INVITE_HOSTS = (
+    "discord.gg",
+    "discord.com",
+    "t.me",
+    "telegram.me",
+    "chat.whatsapp.com",
+    "wa.me",
+    "instagram.com",
+)
+
+_VOD_HOST_HINTS = (
+    "youtube.com",
+    "youtu.be",
+    "drive.google.com",
+    "twitch.tv",
+    "kick.com",
+    "tiktok.com",
+)
+
+
+def _hosts_related(host_a: str, host_b: str) -> bool:
+    a = host_a.split(":")[0].lower().lstrip("www.")
+    b = host_b.split(":")[0].lower().lstrip("www.")
+    if not a or not b:
+        return False
+    return a == b or a.endswith(f".{b}") or b.endswith(f".{a}")
+
+
+def _is_vod_url(url: str) -> bool:
+    host = urlparse((url or "").strip()).netloc.split(":")[0].lower()
+    return any(h in host for h in _VOD_HOST_HINTS)
+
+
+def _build_external_id(platform: str, data_id: str, href: str, title: str, base_url: str = "") -> str:
     clean_data_id = re.sub(r"[^a-zA-Z0-9_-]", "", (data_id or "").strip())
     if clean_data_id:
         return clean_data_id[:80]
 
     if href:
         parsed = urlparse(href)
-        path_parts = [p for p in parsed.path.split("/") if p]
-        if path_parts:
-            slug = re.sub(r"[^a-zA-Z0-9_-]", "-", path_parts[-1]).strip("-")
-            if slug and slug.lower() not in {"campaign", "campaigns", "explore", "dashboard"}:
-                return slug[:80]
+        href_host = parsed.netloc.lower()
+        base_host = urlparse(base_url).netloc.lower() if base_url else ""
+        is_external_invite = any(inv in href_host for inv in _EXTERNAL_INVITE_HOSTS)
+        same_site = not base_host or not href_host or _hosts_related(href_host, base_host)
+        if not is_external_invite and same_site:
+            path_parts = [p for p in parsed.path.split("/") if p]
+            if path_parts:
+                slug = re.sub(r"[^a-zA-Z0-9_-]", "-", path_parts[-1]).strip("-")
+                if slug and slug.lower() not in {"campaign", "campaigns", "explore", "dashboard"}:
+                    return slug[:80]
 
     normalized_title = re.sub(r"\s+", " ", title.strip().lower())
     seed = f"{platform}:{normalized_title}"
@@ -254,17 +293,20 @@ def _extract_cpm_idr(text: str) -> int:
     return 0
 
 
-def _extract_budget_and_pct(text: str) -> Tuple[int, float]:
+def _extract_budget_and_pct(
+    text: str,
+    progress_pct: Optional[float] = None,
+) -> Tuple[int, float, bool]:
     total_budget = 0
     m_total = re.search(
-        r"(?:total\s*)?(?:budget|pool|dana)\s*[:\-]?\s*(rp\.?\s*[\d.,]+\s*(?:jt|juta|rb|ribu|k)?)",
+        r"(?:total\s*)?(?:budget(?:\s*terpakai)?|hadiah|pool|dana)\s*[:\-]?\s*(rp\.?\s*[\d.,]+\s*(?:jt|juta|rb|ribu|k)?)",
         text,
         flags=re.IGNORECASE,
     )
     if m_total:
         total_budget = parse_idr_int(m_total.group(1), default=0)
 
-    pct = 100.0
+    pct: Optional[float] = None
     m_pct = re.search(
         r"(?:sisa|remaining|tersisa)\s*(?:budget|dana|pool)?\s*[:\-]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%",
         text,
@@ -280,8 +322,25 @@ def _extract_budget_and_pct(text: str) -> Tuple[int, float]:
         try:
             pct = round(min(100.0, max(0.0, float(m_pct.group(1).replace(",", ".")))), 2)
         except ValueError:
-            pct = 100.0
+            pct = None
     else:
+        m_used_pct = re.search(
+            r"(?:terpakai|used|terisi)\s*(?:budget|dana|pool)?\s*[:\-]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%",
+            text,
+            flags=re.IGNORECASE,
+        ) or re.search(
+            r"(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:terpakai|used|terisi)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if m_used_pct:
+            try:
+                used = min(100.0, max(0.0, float(m_used_pct.group(1).replace(",", "."))))
+                pct = round(100.0 - used, 2)
+            except ValueError:
+                pct = None
+
+    if pct is None:
         m_rem_idr = re.search(
             r"(?:sisa|remaining)\s*(?:budget|dana|pool)?\s*[:\-]?\s*(rp\.?\s*[\d.,]+\s*(?:jt|juta|rb|ribu|k)?)",
             text,
@@ -291,7 +350,19 @@ def _extract_budget_and_pct(text: str) -> Tuple[int, float]:
             rem_idr = parse_idr_int(m_rem_idr.group(1), default=total_budget)
             pct = round(min(100.0, max(0.0, (rem_idr / total_budget) * 100.0)), 2)
 
-    return total_budget, pct
+    if pct is None and progress_pct is not None:
+        try:
+            bar_val = min(100.0, max(0.0, float(progress_pct)))
+            if re.search(r"\b(?:terpakai|used|terisi|habis)\b", text, flags=re.IGNORECASE):
+                pct = round(100.0 - bar_val, 2)
+            else:
+                pct = round(bar_val, 2)
+        except (TypeError, ValueError):
+            pct = None
+
+    if pct is None:
+        return total_budget, 100.0, False
+    return total_budget, pct, True
 
 
 def _extract_cap_idr(text: str) -> int:
@@ -303,13 +374,32 @@ def _extract_cap_idr(text: str) -> int:
     return parse_idr_int(m.group(1), default=0) if m else 0
 
 
-def _extract_competitors(text: str) -> int:
-    m = re.search(
-        r"(\d{1,5})\s*(?:clipper|klipper|kreator|peserta|joined|submissions?|video\s+masuk)",
+def _extract_competitors(text: str, dom_count: Optional[Any] = None) -> int:
+    if dom_count is not None and not isinstance(dom_count, bool):
+        try:
+            parsed_dom = int(dom_count)
+            if parsed_dom > 0:
+                return parsed_dom
+        except (TypeError, ValueError):
+            pass
+
+    m_before = re.search(
+        r"(\d{1,5})\s*(?:clipper|klipper|kreator|creators?|peserta|joined|submissions?|video\s+masuk)",
         text,
         flags=re.IGNORECASE,
     )
-    return int(m.group(1)) if m else 0
+    if m_before:
+        return int(m_before.group(1))
+
+    m_after = re.search(
+        r"(?:clipper|klipper|kreator|creators?|peserta)\s*[:\-]?\s*(\d{1,5})\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_after:
+        return int(m_after.group(1))
+
+    return 0
 
 
 def _extract_duration_bounds(text: str) -> Tuple[int, int]:
@@ -370,16 +460,30 @@ def extract_cards_deterministic(
             continue
 
         cpm_idr = _extract_cpm_idr(text)
-        total_budget_idr, remaining_pct = _extract_budget_and_pct(text)
+        raw_progress = card.get("progress_pct")
+        progress_pct: Optional[float] = None
+        if raw_progress is not None and not isinstance(raw_progress, bool):
+            try:
+                progress_pct = float(raw_progress)
+            except (TypeError, ValueError):
+                progress_pct = None
+
+        total_budget_idr, remaining_pct, budget_pct_known = _extract_budget_and_pct(
+            text,
+            progress_pct=progress_pct,
+        )
         per_clip_cap_idr = _extract_cap_idr(text)
-        competitor_count = _extract_competitors(text)
+        competitor_count = _extract_competitors(text, dom_count=card.get("competitor_count"))
         min_dur, max_dur = _extract_duration_bounds(text)
         hashtags = normalize_hashtags(re.findall(r"#[a-zA-Z0-9_]+", text))
 
         raw_href = str(card.get("href") or "").strip()
         abs_href = urljoin(base_url, raw_href) if raw_href and base_url else raw_href
         raw_source = str(card.get("source_url") or "").strip()
-        source_url = sanitize_http_url(raw_source, fallback_text=text) or sanitize_http_url(abs_href)
+        candidate_source = sanitize_http_url(raw_source, fallback_text=text)
+        if not candidate_source and abs_href and _is_vod_url(abs_href):
+            candidate_source = sanitize_http_url(abs_href)
+        source_url = candidate_source
 
         has_signal = any(
             (
@@ -398,16 +502,21 @@ def extract_cards_deterministic(
             data_id=str(card.get("data_id") or ""),
             href=abs_href,
             title=title,
+            base_url=base_url,
         )
         if ext_id in seen_ids:
             continue
         seen_ids.add(ext_id)
 
+        creator_name = str(card.get("creator_name") or "").strip()
+        if creator_name == title:
+            creator_name = ""
+
         item: Dict[str, Any] = {
             "platform": platform,
             "external_id": ext_id,
             "title": title,
-            "creator_name": str(card.get("creator_name") or "").strip(),
+            "creator_name": creator_name,
             "source_url": source_url,
             "cpm_idr": cpm_idr,
             "total_budget_idr": total_budget_idr,
@@ -423,7 +532,16 @@ def extract_cards_deterministic(
             "raw_brief": text[:2000],
             "status": "active",
         }
-        item.update(calculate_profitability_score(item))
+        scored = calculate_profitability_score(item)
+        if not budget_pct_known:
+            scored["score_reasons"] = [
+                "Sisa budget tidak tercantum di halaman (asumsi default 100%).",
+                *[
+                    r for r in scored.get("score_reasons", [])
+                    if not r.startswith("Sisa budget segar 100%")
+                ],
+            ]
+        item.update(scored)
         extracted.append(item)
 
     return extracted
@@ -483,7 +601,7 @@ def extract_via_llm_fallback(
 
 
 def _scrape_cards_js(selectors: List[str], max_items: int) -> str:
-    return """(args) => {
+    return r"""(args) => {
         const selectors = args.selectors || [];
         const maxItems = args.maxItems || 30;
         const nodes = [];
@@ -511,17 +629,65 @@ def _scrape_cards_js(selectors: List[str], max_items: int) -> str:
         for (const el of nodes.slice(0, maxItems)) {
             const heading = el.querySelector('h1, h2, h3, h4, [class*="title"], [class*="Title"]');
             const link = el.tagName === 'A' ? el : el.querySelector('a[href]');
-            const vodLink = el.querySelector('a[href*="youtube.com"], a[href*="youtu.be"], a[href*="drive.google.com"]');
+            const vodLink = el.querySelector(
+                'a[href*="youtube.com"], a[href*="youtu.be"], a[href*="drive.google.com"], a[href*="twitch.tv"]'
+            );
             const dataId =
                 el.getAttribute('data-campaign-id') ||
                 el.getAttribute('data-id') ||
                 (link ? link.getAttribute('data-campaign-id') : '') ||
                 '';
+
+            let creatorName = '';
+            const creatorEl = el.querySelector('[class*="creator"], [class*="Creator"], [data-testid*="creator"]');
+            if (creatorEl) {
+                creatorName = (creatorEl.innerText || '').trim();
+            } else if (heading && heading.previousElementSibling) {
+                const prevText = (heading.previousElementSibling.innerText || '').trim();
+                if (prevText && prevText.length <= 60 && !prevText.includes('\n')) {
+                    creatorName = prevText;
+                }
+            }
+
+            let progressPct = null;
+            const ariaBar = el.querySelector('[role="progressbar"][aria-valuenow]');
+            if (ariaBar) {
+                const v = parseFloat(ariaBar.getAttribute('aria-valuenow') || '');
+                if (!Number.isNaN(v)) progressPct = v;
+            }
+            if (progressPct === null) {
+                const widthEls = Array.from(el.querySelectorAll('[style*="width"]'));
+                for (const wEl of widthEls) {
+                    const styleAttr = wEl.getAttribute('style') || '';
+                    const m = styleAttr.match(/width\s*:\s*([\d.]+)\s*%/i);
+                    if (m) {
+                        const v = parseFloat(m[1]);
+                        if (!Number.isNaN(v) && v >= 0 && v <= 100) {
+                            progressPct = v;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let competitorCount = null;
+            const usersIcon = el.querySelector('.lucide-users, [class*="lucide-users"]');
+            if (usersIcon && usersIcon.parentElement) {
+                const uText = (usersIcon.parentElement.innerText || '').trim();
+                const mUsers = uText.match(/(\d{1,5})/);
+                if (mUsers) {
+                    competitorCount = parseInt(mUsers[1], 10);
+                }
+            }
+
             cards.push({
                 data_id: dataId || '',
                 title: heading ? (heading.innerText || '').trim() : '',
+                creator_name: creatorName,
                 href: link ? (link.getAttribute('href') || '') : '',
                 source_url: vodLink ? (vodLink.getAttribute('href') || '') : '',
+                progress_pct: progressPct,
+                competitor_count: competitorCount,
                 text: (el.innerText || '').trim(),
             });
         }
@@ -540,7 +706,7 @@ def _fetch_page_snapshot(
     target_url: str,
     profile_dir: Path,
     timeout_ms: int = 30_000,
-    max_items: int = 30,
+    max_items: int = 100,
 ) -> Dict[str, Any]:
     from playwright.sync_api import sync_playwright  # type: ignore
 
@@ -558,6 +724,12 @@ def _fetch_page_snapshot(
                 page.wait_for_load_state("networkidle", timeout=min(8_000, timeout_ms))
             except Exception:
                 pass
+            # Scroll once so lazy-loaded SPA campaign lists finish rendering.
+            try:
+                page.evaluate("window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
+                page.wait_for_timeout(1_000)
+            except Exception:
+                pass
             snapshot = page.evaluate(
                 _scrape_cards_js(platform_meta["card_selectors"], max_items),
                 {"selectors": platform_meta["card_selectors"], "maxItems": max_items},
@@ -567,12 +739,73 @@ def _fetch_page_snapshot(
             context.close()
 
 
+def _is_usable_post_login_url(candidate_url: str, base_url: str) -> bool:
+    cand = urlparse((candidate_url or "").strip())
+    base = urlparse((base_url or "").strip())
+    if cand.scheme not in {"http", "https"} or not cand.netloc or not base.netloc:
+        return False
+    if not _hosts_related(cand.netloc, base.netloc):
+        return False
+    lower_path = cand.path.lower()
+    if any(seg in lower_path for seg in _LOGIN_URL_SEGMENTS):
+        return False
+    base_path = base.path.strip("/")
+    cand_path = cand.path.strip("/")
+    if base_path and not cand_path:
+        return False
+    return True
+
+
+def _last_urls_file(profile_dir: Path) -> Path:
+    return profile_dir / "last_urls.json"
+
+
+def _read_learned_sync_url(profile_dir: Path, platform: str, base_url: str = "") -> Optional[str]:
+    path = _last_urls_file(profile_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        val = data.get(platform) if isinstance(data, dict) else None
+        if isinstance(val, str):
+            cand = val.strip()
+            if base_url:
+                if _is_usable_post_login_url(cand, base_url):
+                    return cand
+            else:
+                parsed = urlparse(cand)
+                if parsed.scheme in {"http", "https"} and parsed.netloc:
+                    return cand
+    except Exception:
+        pass
+    return None
+
+
+def _save_learned_sync_url(profile_dir: Path, platform: str, url: str) -> None:
+    path = _last_urls_file(profile_dir)
+    data: Dict[str, str] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str)}
+        except Exception:
+            data = {}
+    data[platform] = url
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _run_login_browser_worker(
     platform: str,
     target_url: str,
     profile_dir: Path,
     max_wait_sec: int = 600,
 ) -> None:
+    last_usable_url: Optional[str] = None
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
 
@@ -588,8 +821,16 @@ def _run_login_browser_worker(
                 page.goto(target_url, wait_until="domcontentloaded", timeout=30_000)
                 deadline = time.monotonic() + max_wait_sec
                 while time.monotonic() < deadline:
-                    if not context.pages:
+                    pages = context.pages
+                    if not pages:
                         break
+                    for active_page in pages:
+                        try:
+                            cur_url = active_page.url or ""
+                        except Exception:
+                            cur_url = ""
+                        if _is_usable_post_login_url(cur_url, target_url):
+                            last_usable_url = cur_url
                     time.sleep(0.5)
             finally:
                 try:
@@ -599,6 +840,9 @@ def _run_login_browser_worker(
     except Exception as exc:
         with _login_state_lock:
             _login_browser_state["last_error"] = str(exc)
+    else:
+        if last_usable_url:
+            _save_learned_sync_url(profile_dir, platform, last_usable_url)
     finally:
         with _login_state_lock:
             _login_browser_state["open"] = False
@@ -677,8 +921,8 @@ def open_login_browser(
         "target_url": resolved_url,
         "profile_dir": str(target_profile),
         "message": (
-            f"Jendela Chromium untuk {meta['label']} dibuka. Silakan login manual di browser tersebut, "
-            "tutup jendelanya setelah masuk dashboard, lalu klik 'Sync Now'."
+            f"Jendela Chromium untuk {meta['label']} dibuka. Login di browser itu, "
+            "lalu tutup jendelanya setelah masuk dashboard — semua campaign langsung di-sync otomatis."
         ),
     }
 
@@ -689,15 +933,20 @@ def sync_campaigns_from_platform(
     config: Optional[Dict[str, Any]] = None,
     db_path: Optional[Path | str] = None,
     profile_dir: Optional[Path] = None,
-    max_items: int = 30,
+    max_items: int = 100,
     fetch_snapshot_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     llm_parser_fn: Callable[..., Dict[str, Any]] = parse_campaign_brief,
 ) -> Dict[str, Any]:
-    """Read-only manual sync for a chosen Indonesian clipper platform with dedup upsert."""
+    """Read-only sync for a chosen Indonesian clipper platform with dedup upsert."""
     meta = _resolve_platform_meta(platform)
-    resolved_url = validate_sync_url(target_url, meta["resolved_url"])
     target_profile = Path(profile_dir) if profile_dir is not None else PLAYWRIGHT_PROFILE_DIR
-    capped_items = max(1, min(50, int(max_items or 30)))
+    learned_url = (
+        None
+        if (target_url or "").strip()
+        else _read_learned_sync_url(target_profile, meta["id"], base_url=meta["resolved_url"])
+    )
+    resolved_url = validate_sync_url(target_url, learned_url or meta["resolved_url"])
+    capped_items = max(1, min(100, int(max_items or 100)))
 
     if fetch_snapshot_fn is None and not is_playwright_installed():
         return {
@@ -820,7 +1069,7 @@ def sync_campaigns_from_platform(
     for item in parsed_items:
         ext_id = str(item.get("external_id") or "").strip()
         existed = bool(ext_id and ext_id in existing_ext_ids)
-        scored = {**item, **calculate_profitability_score(item)}
+        scored = item if ("profit_score" in item and "score_reasons" in item) else {**item, **calculate_profitability_score(item)}
         saved = clipper_store.upsert_campaign(scored, db_path=db_path)
         saved_campaigns.append(saved)
         if existed:

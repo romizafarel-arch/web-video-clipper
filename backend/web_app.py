@@ -3196,7 +3196,7 @@ def api_campaign_sync_run():
     if target_url is not None and not isinstance(target_url, str):
         return jsonify({"error": "Nilai 'url' harus berupa teks URL."}), 400
     try:
-        max_items = int(data.get("max_items", 30))
+        max_items = int(data.get("max_items", 100))
     except (TypeError, ValueError):
         return jsonify({"error": "Nilai 'max_items' harus berupa angka bulat."}), 400
 
