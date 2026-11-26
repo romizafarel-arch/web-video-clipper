@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type FC } from 'react';
 import { Film, Plus } from 'lucide-react';
-import type { EditableClip, EditClipResponse, GeneratedShort, HistoryShort } from '../types';
+import type { Campaign, EditableClip, EditClipResponse, GeneratedShort, HistoryShort } from '../types';
 import { ClipEditor } from './ClipEditorModal';
 
 type StudioClip = GeneratedShort | HistoryShort;
@@ -10,8 +10,10 @@ export interface StudioWorkspaceProps {
   selected: StudioClip | null;
   /** The selected clip prepared for editing; null when it cannot be edited (no session folder). */
   editable: EditableClip | null;
+  activeCampaign?: Campaign | null;
   onSelect: (clip: StudioClip) => void;
   onClipSaved: (updatedClip: EditClipResponse['clip']) => void;
+  onClipVideoUrlUpdated?: (sessionFolder: string, clipIndex: number, newWebUrl: string, sizeBytes?: number) => void;
   onNewClip: () => void;
 }
 
@@ -26,8 +28,10 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = ({
   clips,
   selected,
   editable,
+  activeCampaign,
   onSelect,
   onClipSaved,
+  onClipVideoUrlUpdated,
   onNewClip,
 }) => {
   // Bumped after a save so the editor remounts from the freshly rendered clip.
@@ -130,10 +134,14 @@ export const StudioWorkspace: FC<StudioWorkspaceProps> = ({
       key={`${editable.session_folder}:${editable.clip_index}:${rev}`}
       layout="workspace"
       clip={editable}
+      activeCampaign={activeCampaign}
       rail={rail}
       score={selected.score}
       scoreBreakdown={selected.score_breakdown}
       onDirtyChange={handleDirty}
+      onVideoUrlUpdated={(newUrl, sizeBytes) => {
+        onClipVideoUrlUpdated?.(editable.session_folder, editable.clip_index, newUrl, sizeBytes);
+      }}
       onClipSaved={(updated) => {
         onClipSaved(updated);
         setRev((r) => r + 1);

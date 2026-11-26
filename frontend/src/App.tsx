@@ -358,6 +358,36 @@ export function App() {
     refreshHistoryCount();
   };
 
+  const handleClipVideoUrlUpdated = useCallback(
+    (_sessionFolder: string, clipIndex: number, newWebUrl: string, sizeBytes?: number) => {
+      const targetFilename = `short_${String(clipIndex).padStart(2, '0')}.mp4`;
+      setJobResult((prev) => {
+        if (!prev?.shorts) return prev;
+        return {
+          ...prev,
+          shorts: prev.shorts.map((s, idx) =>
+            s.filename === targetFilename || s.clip_index === clipIndex || idx + 1 === clipIndex
+              ? { ...s, web_url: newWebUrl }
+              : s
+          ),
+        };
+      });
+      setSelectedClip((prev) => {
+        if (!prev) return prev;
+        const matches = prev.filename === targetFilename || prev.clip_index === clipIndex;
+        return matches ? { ...prev, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) } : prev;
+      });
+      setActiveClipList((prev) =>
+        prev.map((c) =>
+          c.filename === targetFilename || c.clip_index === clipIndex
+            ? { ...c, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) }
+            : c
+        )
+      );
+    },
+    []
+  );
+
   // Delayed so it runs after the history dialog releases its scroll lock.
   useEffect(() => {
     if (!review) return;
@@ -519,8 +549,10 @@ export function App() {
               clips={studioClips}
               selected={selectedClip}
               editable={editableClip}
+              activeCampaign={activeCampaign}
               onSelect={setSelectedClip}
               onClipSaved={handleClipUpdated}
+              onClipVideoUrlUpdated={handleClipVideoUrlUpdated}
               onNewClip={() => setViewMode('clipper')}
             />
           </div>

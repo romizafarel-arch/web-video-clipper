@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import type {
+  Campaign,
   CutRange,
   EditableClip,
   EditClipResponse,
@@ -36,6 +37,7 @@ import { editClip } from '../lib/api';
 import { TranscriptCutEditor } from './TranscriptCutEditor';
 import { ClipTimeline } from './ClipTimeline';
 import ScoreBreakdownPanel from './ScoreBreakdownPanel';
+import { PublishStudioTab } from './PublishStudioTab';
 import { parseVTT, formatTimeDisplay } from '../lib/vtt';
 import { VisualPresetPicker } from './VisualPresetPicker';
 import { FontFamilyPicker } from './FontFamilyPicker';
@@ -43,13 +45,14 @@ import { LiveSubtitleOverlay } from './LiveSubtitleOverlay';
 import { normalizePresetId } from '../lib/textPresets';
 import { getDefaultFontForPreset } from '../lib/fontFamilyLibrary';
 
-type EditorTab = 'trim' | 'subtitle' | 'framing' | 'export';
+type EditorTab = 'trim' | 'subtitle' | 'framing' | 'export' | 'publish';
 
 const TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'trim', label: 'Trim' },
   { id: 'subtitle', label: 'Subtitle' },
   { id: 'framing', label: 'Framing' },
   { id: 'export', label: 'Ekspor' },
+  { id: 'publish', label: 'Publish' },
 ];
 
 const FRAMING_OPTIONS: Array<{ id: FramingMode; label: string; hint: string }> = [
@@ -86,6 +89,8 @@ export interface ClipEditorProps {
   rail?: ReactNode;
   scoreBreakdown?: ScoreBreakdown | null;
   score?: number | null;
+  activeCampaign?: Campaign | null;
+  onVideoUrlUpdated?: (newWebUrl: string, sizeBytes?: number) => void;
   onDirtyChange?: (changeCount: number) => void;
   onBusyChange?: (busy: boolean) => void;
 }
@@ -98,6 +103,8 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   rail,
   scoreBreakdown,
   score,
+  activeCampaign,
+  onVideoUrlUpdated,
   onDirtyChange,
   onBusyChange,
 }) => {
@@ -128,6 +135,11 @@ export const ClipEditor: FC<ClipEditorProps> = ({
 
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [bgmPreviewOverride, setBgmPreviewOverride] = useState<{ baseUrl: string; url: string } | null>(null);
+  const previewVideoUrl =
+    bgmPreviewOverride && bgmPreviewOverride.baseUrl === clip.web_url
+      ? bgmPreviewOverride.url
+      : clip.web_url;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playRangeTimerRef = useRef<number | null>(null);
@@ -416,7 +428,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
         >
           <video
             ref={videoRef}
-            src={clip.web_url}
+            src={previewVideoUrl}
             playsInline
             preload="metadata"
             className="h-full w-full object-contain"
@@ -548,7 +560,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
     <div
       role="tablist"
       aria-label="Bagian edit"
-      className="flex gap-1 rounded-xl border border-white/10 bg-[#0a0a0f] p-1"
+      className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#0a0a0f] p-1 sm:grid-cols-5"
     >
       {TABS.map((t) => (
         <button
@@ -559,7 +571,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
           aria-selected={activeTab === t.id}
           aria-controls={`clip-panel-${t.id}`}
           onClick={() => setActiveTab(t.id)}
-          className={`min-h-[40px] flex-1 cursor-pointer rounded-lg text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+          className={`min-h-[44px] cursor-pointer rounded-lg px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             activeTab === t.id
               ? 'bg-violet-500 font-bold text-white'
               : 'font-semibold text-slate-400 hover:bg-white/5 hover:text-white'
@@ -945,8 +957,8 @@ export const ClipEditor: FC<ClipEditorProps> = ({
       <div className="space-y-2">
         <span className={LABEL}>Unduh</span>
         <a
-          href={clip.web_url}
-          download={fileNameOf(clip.web_url)}
+          href={previewVideoUrl}
+          download={fileNameOf(previewVideoUrl)}
           className={`${SECONDARY_BTN} no-underline`}
         >
           <Download className="h-3.5 w-3.5" />
@@ -964,6 +976,29 @@ export const ClipEditor: FC<ClipEditorProps> = ({
         )}
         <p className="text-xs text-slate-400">Render ulang dulu agar perubahan ikut masuk ke file unduhan.</p>
       </div>
+    </div>
+  );
+
+  const publishPanel = (
+    <div
+      role="tabpanel"
+      id="clip-panel-publish"
+      aria-labelledby="clip-tab-publish"
+      className={activeTab === 'publish' ? 'space-y-4' : 'hidden'}
+    >
+      <PublishStudioTab
+        clip={clip}
+        clipTitle={title}
+        activeCampaign={activeCampaign}
+        onVideoUrlUpdated={(newUrl, sizeBytes) => {
+          setBgmPreviewOverride({ baseUrl: clip.web_url, url: newUrl });
+          if (videoRef.current) {
+            videoRef.current.pause();
+            videoRef.current.load();
+          }
+          onVideoUrlUpdated?.(newUrl, sizeBytes);
+        }}
+      />
     </div>
   );
 
@@ -1016,6 +1051,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
       {subtitlePanel}
       {framingPanel}
       {exportPanel}
+      {publishPanel}
     </div>
   );
 
@@ -1050,10 +1086,19 @@ export interface ClipEditorModalProps {
   isOpen: boolean;
   onClose: () => void;
   clip: EditableClip | null;
+  activeCampaign?: Campaign | null;
   onClipSaved: (updatedClip: EditClipResponse['clip']) => void;
+  onVideoUrlUpdated?: (newWebUrl: string, sizeBytes?: number) => void;
 }
 
-export const ClipEditorModal: FC<ClipEditorModalProps> = ({ isOpen, onClose, clip, onClipSaved }) => {
+export const ClipEditorModal: FC<ClipEditorModalProps> = ({
+  isOpen,
+  onClose,
+  clip,
+  activeCampaign,
+  onClipSaved,
+  onVideoUrlUpdated,
+}) => {
   const [busy, setBusy] = useState(false);
 
   return (
@@ -1099,7 +1144,9 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({ isOpen, onClose, cli
           <ClipEditor
             layout="modal"
             clip={clip}
+            activeCampaign={activeCampaign}
             onClipSaved={onClipSaved}
+            onVideoUrlUpdated={onVideoUrlUpdated}
             onClose={onClose}
             onBusyChange={setBusy}
             score={clip.score}
