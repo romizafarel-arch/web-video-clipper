@@ -1,0 +1,5 @@
+# Optional dependencies for Campaign Hub browser sync (Playwright Persistent Profile).
+# Install into backend virtualenv:
+#   backend\.venv\Scripts\pip.exe install -r backend\requirements-sync.txt
+#   backend\.venv\Scripts\playwright.exe install chromium
+playwright>=1.49.0,<2.0.0

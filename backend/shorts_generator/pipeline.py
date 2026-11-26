@@ -385,6 +385,11 @@ def analyze_shorts(
         cookies_path=cookies_path,
     )
     source_path = os.path.abspath(analysis["source_path"])
+    campaign_id = None
+    if job_ctx is not None:
+        ctx_params = getattr(job_ctx, "params", None)
+        if isinstance(ctx_params, dict) and ctx_params.get("campaign_id"):
+            campaign_id = str(ctx_params["campaign_id"])
     payload = {
         "version": 1,
         "url": youtube_url,
@@ -393,6 +398,7 @@ def analyze_shorts(
         "framing_mode": framing_mode,
         "download_format": download_format,
         "num_clips": num_clips,
+        "campaign_id": campaign_id,
         "transcript": analysis["transcript"],
         "highlights": analysis["highlights"],
     }
