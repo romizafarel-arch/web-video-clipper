@@ -202,7 +202,12 @@ def calculate_profitability_score(
 
     cpm = parse_idr_int(data.get("cpm_idr"), default=0)
     raw_pct = data.get("remaining_budget_pct")
-    pct = _safe_pct(raw_pct, default=100.0)
+    raw_known = data.get("budget_pct_known")
+    if raw_known is None:
+        budget_known = raw_pct is not None and str(raw_pct).strip() != ""
+    else:
+        budget_known = bool(raw_known)
+    pct = _safe_pct(raw_pct, default=100.0) if budget_known else 100.0
     cap = parse_idr_int(data.get("per_clip_cap_idr"), default=0)
     competitors = _safe_nonneg_int(data.get("competitor_count"), default=0)
     hours_left = _parse_deadline_hours_left(data.get("deadline_at"), ref_now)
@@ -225,7 +230,10 @@ def calculate_profitability_score(
         cpm_pts = 35.0
         reasons.append(f"CPM tinggi Rp{_fmt_idr(cpm)}/1k views (+35 poin).")
 
-    if pct >= 70.0:
+    if not budget_known:
+        budget_pts = 12.0
+        reasons.append("Sisa budget tidak tercantum (+12 poin netral).")
+    elif pct >= 70.0:
         budget_pts = 30.0
         reasons.append(f"Sisa budget segar {pct:g}% (+30 poin).")
     elif pct >= 40.0:
@@ -286,7 +294,7 @@ def calculate_profitability_score(
     if cpm <= 0:
         score = min(score, 35)
 
-    if pct <= 15.0:
+    if budget_known and pct <= 15.0:
         score = min(score, 25)
         kill_triggered = True
         reasons.insert(0, f"Sisa budget kritis ({pct:g}% <= 15%), rawan ludes sebelum klip FYP.")
@@ -402,7 +410,7 @@ Kembalikan objek JSON dengan key persis berikut:
   "source_url": "URL lengkap video sumber YouTube/Drive jika ada, atau string kosong",
   "cpm_idr": 0,
   "total_budget_idr": 0,
-  "remaining_budget_pct": 100,
+  "remaining_budget_pct": null,
   "per_clip_cap_idr": 0,
   "competitor_count": 0,
   "deadline_at": "ISO-8601 YYYY-MM-DDTHH:MM:SS+07:00 atau null jika tidak disebutkan",
@@ -415,7 +423,7 @@ Kembalikan objek JSON dengan key persis berikut:
 
 Aturan konversi angka:
 - Semua nominal Rupiah wajib integer penuh dalam IDR (contoh: "Rp 4.500 / 1K views" -> cpm_idr: 4500, "500rb" -> 500000, "15 juta" -> 15000000).
-- Jika yang diketahui sisa budget Rp X dari total Rp Y, hitung remaining_budget_pct = (X / Y) * 100. Jika tidak ada info sisa budget sama sekali, isi 100.
+- Jika yang diketahui sisa budget Rp X dari total Rp Y, hitung remaining_budget_pct = (X / Y) * 100. Jika tidak ada info sisa budget sama sekali, isi null.
 - Jika cap maksimal per klip/video tidak dibatasi, isi per_clip_cap_idr: 0.
 - Durasi wajib dalam detik integer (contoh "minimal 30 detik maksimal 90 detik" -> min_duration_sec: 30, max_duration_sec: 90).
 
@@ -462,11 +470,16 @@ def parse_campaign_brief(
 
     total_budget = parse_idr_int(extracted.get("total_budget_idr"), default=0)
     raw_rem_pct = extracted.get("remaining_budget_pct")
-    if raw_rem_pct is None and total_budget > 0 and extracted.get("remaining_budget_idr") is not None:
+    budget_pct_known = False
+    if raw_rem_pct is not None and str(raw_rem_pct).strip() != "" and str(raw_rem_pct).strip().lower() != "null":
+        remaining_pct = _safe_pct(raw_rem_pct, default=100.0)
+        budget_pct_known = True
+    elif total_budget > 0 and extracted.get("remaining_budget_idr") is not None:
         rem_idr = parse_idr_int(extracted.get("remaining_budget_idr"), default=total_budget)
         remaining_pct = round(min(100.0, max(0.0, (rem_idr / total_budget) * 100.0)), 2)
+        budget_pct_known = True
     else:
-        remaining_pct = _safe_pct(raw_rem_pct, default=100.0)
+        remaining_pct = 100.0
 
     min_dur = _safe_nonneg_int(extracted.get("min_duration_sec"), default=0)
     max_dur = _safe_nonneg_int(extracted.get("max_duration_sec"), default=0)
@@ -484,6 +497,7 @@ def parse_campaign_brief(
         "cpm_idr": parse_idr_int(extracted.get("cpm_idr"), default=0),
         "total_budget_idr": total_budget,
         "remaining_budget_pct": remaining_pct,
+        "budget_pct_known": budget_pct_known,
         "per_clip_cap_idr": parse_idr_int(extracted.get("per_clip_cap_idr"), default=0),
         "competitor_count": _safe_nonneg_int(extracted.get("competitor_count"), default=0),
         "deadline_at": deadline_at,

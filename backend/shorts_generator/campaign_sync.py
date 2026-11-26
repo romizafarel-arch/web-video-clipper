@@ -521,6 +521,7 @@ def extract_cards_deterministic(
             "cpm_idr": cpm_idr,
             "total_budget_idr": total_budget_idr,
             "remaining_budget_pct": remaining_pct,
+            "budget_pct_known": budget_pct_known,
             "per_clip_cap_idr": per_clip_cap_idr,
             "competitor_count": competitor_count,
             "deadline_at": str(card.get("deadline_at") or "").strip() or None,
@@ -532,16 +533,7 @@ def extract_cards_deterministic(
             "raw_brief": text[:2000],
             "status": "active",
         }
-        scored = calculate_profitability_score(item)
-        if not budget_pct_known:
-            scored["score_reasons"] = [
-                "Sisa budget tidak tercantum di halaman (asumsi default 100%).",
-                *[
-                    r for r in scored.get("score_reasons", [])
-                    if not r.startswith("Sisa budget segar 100%")
-                ],
-            ]
-        item.update(scored)
+        item.update(calculate_profitability_score(item))
         extracted.append(item)
 
     return extracted
@@ -927,6 +919,50 @@ def open_login_browser(
     }
 
 
+_SYNC_PRESERVE_STR_FIELDS = (
+    "creator_name",
+    "source_url",
+    "deadline_at",
+    "forbidden_rules",
+    "sound_note",
+    "raw_brief",
+)
+_SYNC_PRESERVE_INT_FIELDS = (
+    "cpm_idr",
+    "total_budget_idr",
+    "per_clip_cap_idr",
+    "competitor_count",
+    "min_duration_sec",
+    "max_duration_sec",
+)
+
+
+def _merge_synced_with_existing(item: Dict[str, Any], existing: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge a newly scraped card with an existing DB record without clobbering user edits."""
+    merged = dict(item)
+    merged["status"] = existing.get("status") or "active"
+
+    for field in _SYNC_PRESERVE_STR_FIELDS:
+        new_val = merged.get(field)
+        old_val = existing.get(field)
+        if (new_val is None or str(new_val).strip() == "") and old_val is not None and str(old_val).strip() != "":
+            merged[field] = old_val
+
+    for field in _SYNC_PRESERVE_INT_FIELDS:
+        if not merged.get(field) and existing.get(field):
+            merged[field] = existing[field]
+
+    if not merged.get("required_hashtags") and existing.get("required_hashtags"):
+        merged["required_hashtags"] = list(existing["required_hashtags"])
+
+    if not merged.get("budget_pct_known", True) and existing.get("budget_pct_known", False):
+        merged["remaining_budget_pct"] = existing["remaining_budget_pct"]
+        merged["budget_pct_known"] = True
+
+    merged.update(calculate_profitability_score(merged))
+    return merged
+
+
 def sync_campaigns_from_platform(
     platform: str,
     target_url: Optional[str] = None,
@@ -1056,8 +1092,8 @@ def sync_campaigns_from_platform(
         }
 
     existing_rows = clipper_store.list_campaigns(platform=meta["id"], db_path=db_path)
-    existing_ext_ids = {
-        str(row.get("external_id") or "").strip()
+    existing_by_ext: Dict[str, Dict[str, Any]] = {
+        str(row.get("external_id") or "").strip(): row
         for row in existing_rows
         if str(row.get("external_id") or "").strip()
     }
@@ -1068,16 +1104,21 @@ def sync_campaigns_from_platform(
 
     for item in parsed_items:
         ext_id = str(item.get("external_id") or "").strip()
-        existed = bool(ext_id and ext_id in existing_ext_ids)
-        scored = item if ("profit_score" in item and "score_reasons" in item) else {**item, **calculate_profitability_score(item)}
+        existing = existing_by_ext.get(ext_id) if ext_id else None
+        if existing is not None:
+            scored = _merge_synced_with_existing(item, existing)
+        elif "profit_score" in item and "score_reasons" in item:
+            scored = item
+        else:
+            scored = {**item, **calculate_profitability_score(item)}
         saved = clipper_store.upsert_campaign(scored, db_path=db_path)
         saved_campaigns.append(saved)
-        if existed:
+        if existing is not None:
             updated_count += 1
         else:
             created_count += 1
-            if ext_id:
-                existing_ext_ids.add(ext_id)
+        if ext_id:
+            existing_by_ext[ext_id] = saved
 
     mode_label = "selector DOM" if extraction_mode == "selector" else "fallback AI"
     return {

@@ -485,4 +485,85 @@ def test_motion_klip_explore_progress_bar_budget_creators_and_discord_href(tmp_p
     assert velixir["total_budget_idr"] == 18_000_000
     assert velixir["competitor_count"] == 150
     assert velixir["source_url"] == ""
-    assert any("tidak tercantum" in r.lower() for r in velixir["score_reasons"])
+    assert velixir["budget_pct_known"] is False
+    assert any("tidak tercantum" in r.lower() and "+12" in r for r in velixir["score_reasons"])
+
+
+def test_resync_preserves_user_status_and_manual_fields(tmp_path: Path):
+    db_file = tmp_path / "preserve.db"
+    profile_dir = tmp_path / ".playwright_profile"
+
+    initial_snapshot = {
+        "final_url": "https://www.motionklip.online/explore",
+        "title": "Motion Klip",
+        "body_text": "Motion Klip",
+        "cards": [
+            {
+                "data_id": "mk-preserve-1",
+                "title": "Podcast Spesial",
+                "creator_name": "Host A",
+                "href": "/campaigns/mk-preserve-1",
+                "source_url": "",
+                "text": "Podcast Spesial\nCPM Rp 4.500/1k views\nBudget Rp 15jt\nSisa budget 80%",
+            }
+        ],
+    }
+    res1 = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *args, **kwargs: initial_snapshot,
+    )
+    assert res1["created_count"] == 1
+    camp_id = res1["campaigns"][0]["id"]
+
+    clipper_store.update_campaign(
+        camp_id,
+        {
+            "status": "working",
+            "source_url": "https://www.youtube.com/watch?v=manualVod123",
+            "forbidden_rules": "Dilarang reupload mentah",
+            "sound_note": "Wajib sound resmi TikTok",
+            "deadline_at": "2027-01-15T12:00:00+07:00",
+            "required_hashtags": ["#wajib1"],
+        },
+        db_path=db_file,
+    )
+
+    # Re-sync card where listing omits manual fields and omits remaining budget %
+    resync_snapshot = {
+        "final_url": "https://www.motionklip.online/explore",
+        "title": "Motion Klip",
+        "body_text": "Motion Klip",
+        "cards": [
+            {
+                "data_id": "mk-preserve-1",
+                "title": "Podcast Spesial",
+                "creator_name": "",
+                "href": "/campaigns/mk-preserve-1",
+                "source_url": "",
+                "text": "Podcast Spesial\nCPM Rp 5.000/1k views\nBudget Rp 15jt",
+            }
+        ],
+    }
+    res2 = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *args, **kwargs: resync_snapshot,
+    )
+    assert res2["status"] == "ok"
+    assert res2["updated_count"] == 1
+
+    saved = clipper_store.get_campaign(camp_id, db_path=db_file)
+    assert saved is not None
+    assert saved["status"] == "working"
+    assert saved["cpm_idr"] == 5000
+    assert saved["creator_name"] == "Host A"
+    assert saved["source_url"] == "https://www.youtube.com/watch?v=manualVod123"
+    assert saved["forbidden_rules"] == "Dilarang reupload mentah"
+    assert saved["sound_note"] == "Wajib sound resmi TikTok"
+    assert saved["deadline_at"] == "2027-01-15T12:00:00+07:00"
+    assert saved["required_hashtags"] == ["#wajib1"]
+    assert saved["budget_pct_known"] is True
+    assert saved["remaining_budget_pct"] == 80.0

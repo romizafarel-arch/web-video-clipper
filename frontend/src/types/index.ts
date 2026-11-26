@@ -547,6 +547,7 @@ export interface Campaign {
   cpm_idr: number;
   total_budget_idr: number;
   remaining_budget_pct: number;
+  budget_pct_known?: boolean;
   per_clip_cap_idr: number;
   competitor_count: number;
   deadline_at: string | null;
@@ -574,6 +575,7 @@ export interface CampaignInput {
   cpm_idr: number;
   total_budget_idr?: number;
   remaining_budget_pct: number;
+  budget_pct_known?: boolean;
   per_clip_cap_idr?: number;
   competitor_count?: number;
   deadline_at?: string | null;

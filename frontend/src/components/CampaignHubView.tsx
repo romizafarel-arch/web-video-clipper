@@ -63,12 +63,14 @@ interface ScorePreview {
 function computeClientProfitScore(draft: {
   cpm_idr: number;
   remaining_budget_pct: number;
+  budget_pct_known?: boolean;
   per_clip_cap_idr: number;
   competitor_count: number;
   deadline_at: string;
 }): ScorePreview {
   const cpm = Math.max(0, Math.round(Number(draft.cpm_idr) || 0));
-  const pct = Math.min(100, Math.max(0, Number(draft.remaining_budget_pct) || 0));
+  const budgetKnown = draft.budget_pct_known !== false;
+  const pct = budgetKnown ? Math.min(100, Math.max(0, Number(draft.remaining_budget_pct) || 0)) : 100;
   const cap = Math.max(0, Math.round(Number(draft.per_clip_cap_idr) || 0));
   const comp = Math.max(0, Math.round(Number(draft.competitor_count) || 0));
 
@@ -100,7 +102,10 @@ function computeClientProfitScore(draft: {
   }
 
   let budgetPts = 0;
-  if (pct >= 70) {
+  if (!budgetKnown) {
+    budgetPts = 12;
+    reasons.push('Sisa budget tidak tercantum (+12 poin netral).');
+  } else if (pct >= 70) {
     budgetPts = 30;
     reasons.push(`Sisa budget segar ${pct}% (+30 poin).`);
   } else if (pct >= 40) {
@@ -162,7 +167,7 @@ function computeClientProfitScore(draft: {
   if (cpm <= 0) {
     score = Math.min(score, 35);
   }
-  if (pct <= 15) {
+  if (budgetKnown && pct <= 15) {
     score = Math.min(score, 25);
     killTriggered = true;
     reasons.unshift(`Sisa budget kritis (${pct}% <= 15%), rawan ludes sebelum klip FYP.`);
@@ -216,6 +221,7 @@ interface CampaignFormState {
   cpm_idr: string;
   total_budget_idr: string;
   remaining_budget_pct: string;
+  budget_pct_known: boolean;
   per_clip_cap_idr: string;
   competitor_count: string;
   deadline_at: string;
@@ -235,6 +241,7 @@ const INITIAL_FORM: CampaignFormState = {
   cpm_idr: '',
   total_budget_idr: '',
   remaining_budget_pct: '100',
+  budget_pct_known: true,
   per_clip_cap_idr: '0',
   competitor_count: '0',
   deadline_at: '',
@@ -438,7 +445,6 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const formPanelRef = useRef<HTMLDivElement | null>(null);
   const isSyncingRef = useRef<boolean>(false);
-  const autoSyncOnMountDoneRef = useRef<boolean>(false);
   const syncTargetRef = useRef<{ platform: SyncPlatformId; url: string }>({
     platform: 'motion_klip',
     url: '',
@@ -548,14 +554,6 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
         setSyncStatusError(null);
         if (status.login_browser_open) {
           setIsWaitingLoginClose(true);
-        } else if (
-          status.playwright_installed &&
-          status.profile_exists &&
-          !autoSyncOnMountDoneRef.current
-        ) {
-          autoSyncOnMountDoneRef.current = true;
-          const target = syncTargetRef.current;
-          void runSyncForPlatform(target.platform, target.url || undefined);
         }
       })
       .catch((err) => {
@@ -572,7 +570,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
     return () => {
       active = false;
     };
-  }, [runSyncForPlatform]);
+  }, []);
 
   useEffect(() => {
     if (!isWaitingLoginClose) return;
@@ -591,7 +589,6 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
           if (nextStatus.last_login_error) {
             toast.error(`Login browser error: ${nextStatus.last_login_error}`);
           } else if (nextStatus.playwright_installed && nextStatus.profile_exists) {
-            autoSyncOnMountDoneRef.current = true;
             const target = syncTargetRef.current;
             void runSyncForPlatform(target.platform, target.url || undefined);
           }
@@ -652,6 +649,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
       computeClientProfitScore({
         cpm_idr: Number(form.cpm_idr) || 0,
         remaining_budget_pct: form.remaining_budget_pct === '' ? 100 : Number(form.remaining_budget_pct),
+        budget_pct_known: form.remaining_budget_pct.trim() !== '' && form.budget_pct_known,
         per_clip_cap_idr: Number(form.per_clip_cap_idr) || 0,
         competitor_count: Number(form.competitor_count) || 0,
         deadline_at: form.deadline_at,
@@ -659,6 +657,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
     [
       form.cpm_idr,
       form.remaining_budget_pct,
+      form.budget_pct_known,
       form.per_clip_cap_idr,
       form.competitor_count,
       form.deadline_at,
@@ -732,7 +731,8 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
         source_url: c.source_url || '',
         cpm_idr: String(c.cpm_idr ?? 0),
         total_budget_idr: String(c.total_budget_idr ?? 0),
-        remaining_budget_pct: String(c.remaining_budget_pct ?? 100),
+        remaining_budget_pct: c.budget_pct_known === false ? '' : String(c.remaining_budget_pct ?? 100),
+        budget_pct_known: c.budget_pct_known !== false,
         per_clip_cap_idr: String(c.per_clip_cap_idr ?? 0),
         competitor_count: String(c.competitor_count ?? 0),
         deadline_at: toDatetimeLocalValue(c.deadline_at),
@@ -765,9 +765,17 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
       return;
     }
 
-    const deadlineIso = form.deadline_at.trim()
-      ? new Date(form.deadline_at.trim()).toISOString()
-      : null;
+    let deadlineIso: string | null = null;
+    if (form.deadline_at.trim()) {
+      const parsedMs = Date.parse(form.deadline_at.trim());
+      if (Number.isNaN(parsedMs)) {
+        toast.error('Format deadline tidak valid.');
+        return;
+      }
+      deadlineIso = new Date(parsedMs).toISOString();
+    }
+
+    const budgetKnown = form.remaining_budget_pct.trim() !== '' && form.budget_pct_known;
 
     const payload: CampaignInput = {
       platform: form.platform,
@@ -776,10 +784,10 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
       source_url: form.source_url.trim(),
       cpm_idr: Math.max(0, Math.round(Number(form.cpm_idr) || 0)),
       total_budget_idr: Math.max(0, Math.round(Number(form.total_budget_idr) || 0)),
-      remaining_budget_pct:
-        form.remaining_budget_pct === ''
-          ? 100
-          : Math.min(100, Math.max(0, Number(form.remaining_budget_pct))),
+      remaining_budget_pct: budgetKnown
+        ? Math.min(100, Math.max(0, Number(form.remaining_budget_pct)))
+        : 100,
+      budget_pct_known: budgetKnown,
       per_clip_cap_idr: Math.max(0, Math.round(Number(form.per_clip_cap_idr) || 0)),
       competitor_count: Math.max(0, Math.round(Number(form.competitor_count) || 0)),
       deadline_at: deadlineIso,
@@ -828,7 +836,8 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
       source_url: c.source_url,
       cpm_idr: String(c.cpm_idr),
       total_budget_idr: String(c.total_budget_idr),
-      remaining_budget_pct: String(c.remaining_budget_pct),
+      remaining_budget_pct: c.budget_pct_known === false ? '' : String(c.remaining_budget_pct),
+      budget_pct_known: c.budget_pct_known !== false,
       per_clip_cap_idr: String(c.per_clip_cap_idr),
       competitor_count: String(c.competitor_count),
       deadline_at: toDatetimeLocalValue(c.deadline_at),
@@ -1976,7 +1985,13 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
                       max={100}
                       step={1}
                       value={form.remaining_budget_pct}
-                      onChange={(e) => setForm((prev) => ({ ...prev, remaining_budget_pct: e.target.value }))}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          remaining_budget_pct: e.target.value,
+                          budget_pct_known: e.target.value.trim() !== '',
+                        }))
+                      }
                       placeholder="100"
                       className="min-h-[44px] h-11 rounded-lg bg-zinc-950 border-zinc-700 text-zinc-100 placeholder-zinc-400 font-mono"
                     />

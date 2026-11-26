@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
     cpm_idr INTEGER NOT NULL DEFAULT 0,
     total_budget_idr INTEGER NOT NULL DEFAULT 0,
     remaining_budget_pct REAL NOT NULL DEFAULT 100.0,
+    budget_pct_known INTEGER NOT NULL DEFAULT 1,
     per_clip_cap_idr INTEGER NOT NULL DEFAULT 0,
     competitor_count INTEGER NOT NULL DEFAULT 0,
     deadline_at TEXT,
@@ -113,6 +114,9 @@ def init_db(db_path: Optional[Path | str] = None) -> Path:
         conn = _connect(target)
         try:
             conn.executescript(_SCHEMA_SQL)
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(campaigns)").fetchall()}
+            if "budget_pct_known" not in cols:
+                conn.execute("ALTER TABLE campaigns ADD COLUMN budget_pct_known INTEGER NOT NULL DEFAULT 1")
             conn.commit()
         finally:
             conn.close()
@@ -165,6 +169,7 @@ def _normalize_str_list(val: Any) -> List[str]:
 
 def _row_to_campaign(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
+    item["budget_pct_known"] = bool(item.get("budget_pct_known", 1))
     item["required_hashtags"] = _normalize_str_list(item.get("required_hashtags"))
     try:
         reasons = json.loads(item.get("score_reasons") or "[]")
@@ -210,6 +215,16 @@ def _prepare_campaign_fields(data: Dict[str, Any], existing: Optional[Dict[str, 
     else:
         reasons_list = []
 
+    if "budget_pct_known" in data and data.get("budget_pct_known") is not None:
+        budget_pct_known = 1 if bool(data.get("budget_pct_known")) else 0
+    elif "remaining_budget_pct" in data:
+        raw_rem = data.get("remaining_budget_pct")
+        budget_pct_known = 0 if (raw_rem is None or str(raw_rem).strip() == "") else 1
+    elif existing is not None:
+        budget_pct_known = 1 if base.get("budget_pct_known", True) else 0
+    else:
+        budget_pct_known = 0
+
     return {
         "platform": platform,
         "external_id": external_id,
@@ -224,6 +239,7 @@ def _prepare_campaign_fields(data: Dict[str, Any], existing: Optional[Dict[str, 
             minimum=0.0,
             maximum=100.0,
         ),
+        "budget_pct_known": budget_pct_known,
         "per_clip_cap_idr": _safe_int(data.get("per_clip_cap_idr", base.get("per_clip_cap_idr", 0)), default=0, minimum=0),
         "competitor_count": _safe_int(data.get("competitor_count", base.get("competitor_count", 0)), default=0, minimum=0),
         "deadline_at": deadline_at,

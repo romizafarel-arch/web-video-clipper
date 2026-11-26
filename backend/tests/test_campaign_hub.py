@@ -365,3 +365,95 @@ def test_flask_campaign_endpoints_and_session_metadata(tmp_path: Path, monkeypat
     analysis_meta = json.loads((session_dir / ANALYSIS_FILENAME).read_text(encoding="utf-8"))
     assert job_meta["campaign_id"] == high_camp["id"]
     assert analysis_meta["campaign_id"] == high_camp["id"]
+
+
+def test_unknown_budget_neutral_score_and_dynamic_deadline_rescore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ref_now = datetime(2026, 11, 25, 12, 0, 0, tzinfo=timezone.utc)
+
+    known_65 = calculate_profitability_score(
+        {"cpm_idr": 5000, "remaining_budget_pct": 65, "competitor_count": 20, "per_clip_cap_idr": 500_000},
+        now=ref_now,
+    )
+    unknown = calculate_profitability_score(
+        {"cpm_idr": 5000, "remaining_budget_pct": 100, "budget_pct_known": False, "competitor_count": 20, "per_clip_cap_idr": 500_000},
+        now=ref_now,
+    )
+    assert unknown["profit_score"] < known_65["profit_score"]
+    assert known_65["profit_score"] - unknown["profit_score"] == 8
+    assert any("tidak tercantum" in r.lower() and "+12" in r for r in unknown["score_reasons"])
+    assert all("—" not in r for r in unknown["score_reasons"])
+
+    # Legacy SQLite table without budget_pct_known migrates cleanly
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """CREATE TABLE campaigns (
+            id TEXT PRIMARY KEY,
+            platform TEXT NOT NULL DEFAULT 'lainnya',
+            external_id TEXT,
+            title TEXT NOT NULL DEFAULT '',
+            creator_name TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            cpm_idr INTEGER NOT NULL DEFAULT 0,
+            total_budget_idr INTEGER NOT NULL DEFAULT 0,
+            remaining_budget_pct REAL NOT NULL DEFAULT 100.0,
+            per_clip_cap_idr INTEGER NOT NULL DEFAULT 0,
+            competitor_count INTEGER NOT NULL DEFAULT 0,
+            deadline_at TEXT,
+            min_duration_sec INTEGER NOT NULL DEFAULT 0,
+            max_duration_sec INTEGER NOT NULL DEFAULT 0,
+            required_hashtags TEXT NOT NULL DEFAULT '[]',
+            forbidden_rules TEXT NOT NULL DEFAULT '',
+            sound_note TEXT NOT NULL DEFAULT '',
+            raw_brief TEXT NOT NULL DEFAULT '',
+            profit_score INTEGER NOT NULL DEFAULT 0,
+            profit_tier TEXT NOT NULL DEFAULT 'red',
+            score_reasons TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    conn.commit()
+    conn.close()
+
+    clipper_store.init_db(legacy_db)
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", legacy_db)
+
+    stale_expired = clipper_store.upsert_campaign(
+        {
+            "platform": "motion_klip",
+            "title": "Stale Expired High Score",
+            "cpm_idr": 6000,
+            "remaining_budget_pct": 95,
+            "budget_pct_known": True,
+            "deadline_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+            "profit_score": 95,
+            "profit_tier": "green",
+            "score_reasons": ["Stale cached score"],
+        },
+        db_path=legacy_db,
+    )
+    fresh_active = clipper_store.upsert_campaign(
+        {
+            "platform": "motion_klip",
+            "title": "Fresh Active",
+            "cpm_idr": 5000,
+            "remaining_budget_pct": 85,
+            "budget_pct_known": True,
+            "competitor_count": 15,
+            "profit_score": 80,
+            "profit_tier": "green",
+        },
+        db_path=legacy_db,
+    )
+
+    web_app.app.config["TESTING"] = True
+    client = web_app.app.test_client()
+    resp = client.get("/api/campaigns")
+    assert resp.status_code == 200
+    items = resp.get_json()["campaigns"]
+    assert [c["id"] for c in items] == [fresh_active["id"], stale_expired["id"]]
+    assert items[1]["profit_tier"] == "red"
+    assert items[1]["profit_score"] <= 20
+    assert any("berakhir" in r.lower() for r in items[1]["score_reasons"])

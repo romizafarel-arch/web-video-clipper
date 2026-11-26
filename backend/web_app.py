@@ -3088,6 +3088,9 @@ def api_list_campaigns():
     status = request.args.get("status")
     platform = request.args.get("platform")
     items = clipper_store.list_campaigns(status=status, platform=platform)
+    for item in items:
+        item.update(calculate_profitability_score(item))
+    items.sort(key=lambda c: (c.get("profit_score", 0), c.get("updated_at") or ""), reverse=True)
     return jsonify({"campaigns": items, "total": len(items)})
 
 
@@ -3156,9 +3159,15 @@ def api_update_campaign(campaign_id: str):
     merged = {**existing, **data}
     if not str(merged.get("title") or "").strip():
         return jsonify({"error": "Judul campaign tidak boleh kosong."}), 400
+    if "remaining_budget_pct" in data and "budget_pct_known" not in data:
+        raw_rem = data.get("remaining_budget_pct")
+        merged["budget_pct_known"] = raw_rem is not None and str(raw_rem).strip() != ""
 
     score_info = calculate_profitability_score(merged)
-    updated = clipper_store.update_campaign(campaign_id, {**data, **score_info})
+    patch_payload = {**data, **score_info}
+    if "budget_pct_known" in merged:
+        patch_payload["budget_pct_known"] = merged["budget_pct_known"]
+    updated = clipper_store.update_campaign(campaign_id, patch_payload)
     if not updated:
         return jsonify({"error": "Campaign tidak ditemukan."}), 404
     return jsonify({"campaign": updated})
