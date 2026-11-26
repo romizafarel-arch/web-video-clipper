@@ -12,11 +12,7 @@ import {
 import type { SubtitleStyle, FramingMode, GamingLayout, SubtitleFontSizeScale } from '../types';
 import { LiveSubtitleOverlay } from './LiveSubtitleOverlay';
 import { normalizePresetId, getTextPreset } from '../lib/textPresets';
-import {
-  getIllustrationTranscript,
-  resolveSyncedIllustrationCues,
-  getActiveWordFromCues,
-} from '../lib/illustrationTranscript';
+import { getIllustrationTranscript } from '../lib/illustrationTranscript';
 
 export interface SubtitleVideoPreviewProps {
   subtitleStyle: SubtitleStyle;
@@ -29,13 +25,6 @@ export interface SubtitleVideoPreviewProps {
   sampleVideoUrl?: string;
   fontSizeScale?: SubtitleFontSizeScale | number;
 }
-
-const QUICK_HOOK_SUGGESTIONS = [
-  'KONTEN VIRAL HARI INI',
-  'RAHASIA BESAR DI VIDEO INI',
-  'CARA CEPAT CUAN DARI TIKTOK',
-  'JANGAN SKIP TIPS PENTING INI',
-];
 
 export const getIllustrationVideoUrl = (
   aspectRatio: string,
@@ -219,75 +208,23 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
       : '16:9 Lanskap';
 
   const supportsSyncedTranscript = !sampleVideoUrl;
-  const syncedCues = supportsSyncedTranscript
-    ? resolveSyncedIllustrationCues(previewText, aspectRatio, framingMode)
-    : null;
   const isSpeechTranscript =
     supportsSyncedTranscript &&
     previewText.trim().toLowerCase() === activeTranscript.text.toLowerCase();
-
-  let activeWord = '';
-  let wordIndexDisplay = 0;
-  let totalWordsDisplay = 0;
-
-  if (syncedCues) {
-    const active = getActiveWordFromCues(syncedCues, currentTime);
-    totalWordsDisplay = Math.max(1, active.words.length);
-    wordIndexDisplay = active.activeWordIndex + 1;
-    activeWord = active.activeWord;
-  } else {
-    const words = previewText.trim().split(/\s+/).filter(Boolean);
-    totalWordsDisplay = Math.max(1, words.length);
-    const idx = Math.min(
-      totalWordsDisplay - 1,
-      Math.floor((currentTime / Math.max(0.1, duration)) * totalWordsDisplay)
-    );
-    wordIndexDisplay = idx + 1;
-    activeWord = words[idx] || '';
-  }
+  const contextLabel = !sampleVideoUrl ? `Contoh · ${formatBadgeLabel}` : formatBadgeLabel;
 
   return (
     <div className="space-y-3">
-      {/* Main Video Monitor Stage */}
-      <div className="relative w-full rounded-2xl bg-[#07070b] border border-zinc-800/90 overflow-hidden flex flex-col items-center justify-center p-3 sm:p-4 gap-3 select-none">
-        {/* Top Status & Controls Bar (in-flow so it never overlaps faces on mobile or desktop) */}
+      {/* Video Monitor Stage */}
+      <div className="relative w-full flex flex-col items-center justify-center gap-2.5 select-none">
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-zinc-900 text-zinc-200 border border-zinc-800 flex items-center gap-1.5">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isPlaying ? 'bg-emerald-400' : 'bg-zinc-500'
-                }`}
-                aria-hidden="true"
-              />
-              <span>{isPlaying ? 'Diputar' : 'Dijeda'}</span>
-            </span>
+          <span className="text-xs font-mono font-medium px-2 py-1 rounded-md bg-zinc-900 text-zinc-300 border border-zinc-800">
+            {subtitleStyle !== 'none' && activePreset ? activePreset.name : 'Tanpa Subtitle'}
+          </span>
 
-            {subtitleStyle !== 'none' && isSpeechTranscript && (
-              <span className="hidden lg:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 items-center gap-1">
-                <Mic className="w-3 h-3 text-emerald-400" />
-                <span>Audio Sinkron</span>
-              </span>
-            )}
-
-            {subtitleStyle !== 'none' && activePreset && (
-              <span className="hidden md:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-violet-950/70 text-violet-200 border border-violet-700/60">
-                {activePreset.name}
-              </span>
-            )}
-
-            {subtitleStyle !== 'none' && activeWord && (
-              <span className="hidden sm:inline-flex text-xs font-mono px-2 py-1 rounded-md bg-zinc-900 text-amber-300 border border-zinc-800">
-                Kata {wordIndexDisplay}/{totalWordsDisplay}: &quot;{activeWord}&quot;
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-mono font-medium px-2.5 py-1.5 rounded-md bg-zinc-950 text-zinc-200 border border-zinc-800">
-              {formatBadgeLabel}
-            </span>
-          </div>
+          <span className="text-xs font-mono font-medium px-2 py-1 rounded-md bg-zinc-900 text-zinc-300 border border-zinc-800">
+            {contextLabel}
+          </span>
         </div>
 
         <div
@@ -444,7 +381,7 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
         </div>
       </div>
 
-      {/* Input Ubah Teks Pratinjau Cepat + Saran Hook */}
+      {/* Input Ubah Teks Pratinjau Cepat */}
       {subtitleStyle !== 'none' && (
         <div className="space-y-2 px-0.5">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -452,7 +389,7 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
               htmlFor="preview-subtitle-input"
               className="text-xs sm:text-sm font-semibold text-zinc-200 shrink-0 flex items-center gap-1.5 cursor-pointer"
             >
-              <Type className="w-3.5 h-3.5 text-cyan-400" />
+              <Type className="w-3.5 h-3.5 text-zinc-400" />
               <span>Teks Pratinjau:</span>
             </label>
             <input
@@ -465,46 +402,24 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
             />
           </div>
 
-          {/* Quick Hook Suggestions Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-            <span className="text-xs text-zinc-400 shrink-0">Pilihan Teks:</span>
-            {supportsSyncedTranscript && (
-              <button
-                type="button"
-                onClick={() => {
-                  onPreviewTextChange(activeTranscript.text);
-                  handleReset();
-                }}
-                className={`min-h-[44px] text-xs px-3 py-2 rounded-lg border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                  isSpeechTranscript
-                    ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 font-bold'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-emerald-300 hover:border-emerald-700/60'
-                }`}
-                title="Gunakan transkrip asli omongan pembicara di video"
-              >
-                <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Transkrip Asli Video</span>
-              </button>
-            )}
-
-            {QUICK_HOOK_SUGGESTIONS.map((hook) => (
-              <button
-                key={hook}
-                type="button"
-                onClick={() => {
-                  onPreviewTextChange(hook);
-                  handleReset();
-                }}
-                className={`min-h-[44px] text-xs px-3 py-2 rounded-lg border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                  previewText === hook
-                    ? 'bg-violet-950/60 border-violet-500 text-violet-100 font-semibold'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700'
-                }`}
-              >
-                {hook}
-              </button>
-            ))}
-          </div>
+          {supportsSyncedTranscript && (
+            <button
+              type="button"
+              onClick={() => {
+                onPreviewTextChange(activeTranscript.text);
+                handleReset();
+              }}
+              className={`min-h-[44px] text-xs px-3 py-2 rounded-lg border transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                isSpeechTranscript
+                  ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 font-bold'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-emerald-300 hover:border-emerald-700/60'
+              }`}
+              title="Gunakan transkrip asli omongan pembicara di video"
+            >
+              <Mic className={`w-3.5 h-3.5 ${isSpeechTranscript ? 'text-emerald-400' : 'text-zinc-400'}`} />
+              <span>Pakai Transkrip Asli</span>
+            </button>
+          )}
         </div>
       )}
     </div>
