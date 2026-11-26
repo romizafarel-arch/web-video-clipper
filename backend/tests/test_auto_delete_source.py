@@ -230,6 +230,12 @@ class TestWebAppApiAutoDelete(unittest.TestCase):
         job = web_app.job_manager.get_job(job_id)
         self.assertIsNotNone(job)
         self.assertFalse(job.params.get("auto_delete_source_video"))
+        session_folder = job.session_folder
+        with web_app.job_manager._admission_lock:
+            web_app.job_manager._jobs.pop(job_id, None)
+        web_app.jobs.pop(job_id, None)
+        if session_folder:
+            shutil.rmtree(web_app.OUTPUT_DIR / session_folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

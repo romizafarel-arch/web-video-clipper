@@ -126,13 +126,25 @@ class TestGamingWindahAndDualWajah(unittest.TestCase):
 
     def test_04_web_app_accepts_dual_framing_mode(self):
         """Verifies Flask backend accepts framing_mode='dual' in request payloads."""
-        client = app.test_client()
-        res = client.post("/api/generate", json={
-            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "framing_mode": "dual",
-        })
+        import shutil
+        from unittest.mock import patch
+        import web_app
+
+        with patch("web_app.threading.Thread"):
+            client = app.test_client()
+            res = client.post("/api/generate", json={
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "framing_mode": "dual",
+            })
         # Should NOT return 400 framing error
         self.assertNotEqual(res.status_code, 400)
+        if res.status_code == 200:
+            job_id = res.get_json()["job_id"]
+            with web_app.job_manager._admission_lock:
+                job = web_app.job_manager._jobs.pop(job_id, None)
+            web_app.jobs.pop(job_id, None)
+            if job and job.session_folder:
+                shutil.rmtree(web_app.OUTPUT_DIR / job.session_folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

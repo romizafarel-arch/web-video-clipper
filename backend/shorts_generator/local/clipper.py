@@ -2723,6 +2723,9 @@ def _enrich_clip_with_whisper(
                         can_words.extend(txt.split())
 
             if can_words:
+                # Never truncate canonical subtitles when Whisper hears fewer words (e.g., music/noise/non-speech).
+                if len(raw_words) < len(can_words):
+                    return None
                 sm = difflib.SequenceMatcher(
                     None,
                     [cw.lower() for cw in can_words],

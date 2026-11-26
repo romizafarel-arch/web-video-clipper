@@ -256,25 +256,25 @@ def build_gaming_filter_complex(
         if layout_norm == "cam_bottom":
             filters = [
                 "[0:v]split=2[raw_mid][raw_bot]",
-                f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]",
-                f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
+                f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]",
+                f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
                 "[v_mid][v_bot]vstack=inputs=2[v_stacked]",
             ]
         else:
             # Default Windah Basudara style: Facecam Atas + Gameplay Bawah
             filters = [
                 "[0:v]split=2[raw_mid][raw_bot]",
-                f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]",
-                f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
+                f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]",
+                f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
                 "[v_bot][v_mid]vstack=inputs=2[v_stacked]",
             ]
     else:
         tx, ty, tw, th = top_crop
         filters = [
             "[0:v]split=3[raw_top][raw_mid][raw_bot]",
-            f"[raw_top]crop={tw}:{th}:{tx}:{ty},scale={CANVAS_WIDTH}:{TOP_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{TOP_HEIGHT}[v_top]",
-            f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{MID_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{MID_HEIGHT}[v_mid]",
-            f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
+            f"[raw_top]crop={tw}:{th}:{tx}:{ty},scale={CANVAS_WIDTH}:{TOP_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{TOP_HEIGHT}[v_top]",
+            f"[raw_mid]crop={mw}:{mh}:{mx}:{my},scale={CANVAS_WIDTH}:{MID_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{MID_HEIGHT}[v_mid]",
+            f"[raw_bot]crop={bw}:{bh}:{bx}:{by},scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]",
             "[v_top][v_mid][v_bot]vstack=inputs=3[v_stacked]",
         ]
 
@@ -313,7 +313,7 @@ def build_gameplay_fallback_filter_complex(
     crop_y = crop_y - (crop_y % 2)
 
     filters = [
-        f"[0:v]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={CANVAS_WIDTH}:{CANVAS_HEIGHT}[v_gameplay]",
+        f"[0:v]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={CANVAS_WIDTH}:{CANVAS_HEIGHT}:flags=lanczos[v_gameplay]",
     ]
     if ass_path and os.path.exists(ass_path):
         escaped_ass = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:")

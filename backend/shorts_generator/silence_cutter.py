@@ -161,8 +161,8 @@ def render_keep_intervals(
         "-filter_complex", ";".join(filter_parts),
         "-map", "[vcat]",
         "-map", "[acat]",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "19",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "16",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         out_video_path,
     ]

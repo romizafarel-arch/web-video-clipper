@@ -154,6 +154,13 @@ class TestKineticKaraokeSubtitles(unittest.TestCase):
             if res.status_code == 200:
                 data = res.get_json()
                 self.assertIn("job_id", data)
+                import web_app
+                job_id = data["job_id"]
+                with web_app.job_manager._admission_lock:
+                    job = web_app.job_manager._jobs.pop(job_id, None)
+                web_app.jobs.pop(job_id, None)
+                if job and job.session_folder:
+                    shutil.rmtree(web_app.OUTPUT_DIR / job.session_folder, ignore_errors=True)
 
         # Invalid subtitle_style fallback check
         payload_invalid = {

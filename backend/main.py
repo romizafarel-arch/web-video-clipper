@@ -29,7 +29,7 @@ def main() -> int:
     )
     parser.add_argument("--num-clips", type=int, default=3, help="How many shorts to render (default: 3)")
     parser.add_argument("--aspect-ratio", default="9:16", help="Output aspect ratio (default: 9:16)")
-    parser.add_argument("--format", default="1080", help="Source download resolution: 360 / 480 / 720 / 1080 (default: 1080)")
+    parser.add_argument("--format", default="1080", help="Source download resolution: 360 / 480 / 720 / 1080 / 1440 / 2160 (default: 1080)")
     parser.add_argument("--framing", default="podcast", choices=["podcast", "single", "center", "gaming"], help="Framing style: podcast / single / center / gaming (default: podcast)")
     parser.add_argument("--gaming-preset", default="clean_2layer", choices=["clean_2layer", "discord_top_cam_bottom_right", "discord_left_cam_top_right", "custom"], help="Gaming layout preset (default: clean_2layer)")
     parser.add_argument("--subtitle-style", default="karaoke", choices=["karaoke", "clean", "none"], help="Subtitle style: karaoke / clean / none (default: karaoke)")

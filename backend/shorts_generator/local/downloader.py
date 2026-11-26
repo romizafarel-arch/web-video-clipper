@@ -3,14 +3,17 @@
 Returns a local mp4 path so the rest of the local pipeline can read it
 directly off disk.
 """
+import gc
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from typing import Any, Optional
 
 from ..config import LOCAL_OUTPUT_DIR
-from ..job_manager import log_job_message
+from ..job_manager import JobCancelledException, JobTimeoutException, log_job_message
 
 
 def _import_ytdlp():
@@ -115,6 +118,31 @@ def _existing_download(out_dir: str, video_id: str, fmt: str = "1080") -> Option
     return None
 
 
+def _remove_partial_download(out_dir: str, video_id: Optional[str]) -> None:
+    """Delete yt-dlp scratch (.part, fragments, unmerged streams) left by an aborted download.
+
+    yt-dlp's file handles stay open while the cancel exception is still alive, so this runs
+    in a background thread and retries until the files can be removed.
+    """
+    prefix = f"source_{video_id}_" if video_id else "source_"
+    scratch = [
+        item
+        for item in Path(out_dir).glob(f"{prefix}*")
+        if ".part" in item.name or item.name.endswith(".ytdl") or re.search(r"\.f\d+\.", item.name)
+    ]
+    for _ in range(60):
+        scratch = [item for item in scratch if item.exists()]
+        if not scratch:
+            return
+        gc.collect()  # drop reference cycles that still hold yt-dlp's file handles
+        for item in scratch:
+            try:
+                item.unlink()
+            except OSError:
+                pass
+        time.sleep(1.0)
+
+
 def download_youtube_local(
     video_url: str,
     fmt: str = "1080",
@@ -156,16 +184,25 @@ def download_youtube_local(
         ydl_opts["cookiefile"] = str(cookies_path)
         log_job_message(f"[download/local] Menggunakan file cookies YouTube: {os.path.basename(cookies_path)}", job_ctx=job_ctx)
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(video_url, download=True)
-        path = ydl.prepare_filename(info)
-        # merge_output_format may rename the extension after merge
-        if not os.path.exists(path):
-            stem, _ = os.path.splitext(path)
-            for ext in (".mp4", ".mkv", ".webm"):
-                if os.path.exists(stem + ext):
-                    path = stem + ext
-                    break
+    if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
+        # yt-dlp runs in-process, so this hook is the only place a cancel can stop it mid-download.
+        ydl_opts["progress_hooks"] = [lambda _progress: job_ctx.check_cancellation_or_timeout()]
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(video_url, download=True)
+            path = ydl.prepare_filename(info)
+    except (JobCancelledException, JobTimeoutException):
+        threading.Thread(target=_remove_partial_download, args=(out_dir, video_id), daemon=True).start()
+        raise
+
+    # merge_output_format may rename the extension after merge
+    if not os.path.exists(path):
+        stem, _ = os.path.splitext(path)
+        for ext in (".mp4", ".mkv", ".webm"):
+            if os.path.exists(stem + ext):
+                path = stem + ext
+                break
 
     log_job_message(f"[download/local] ready: {path}", job_ctx=job_ctx)
     return path

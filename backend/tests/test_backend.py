@@ -113,6 +113,18 @@ class TestWebEndpointValidation(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("Resolusi", resp.get_json()["error"])
 
+    @patch("web_app.run_generation_job")
+    def test_generate_accepts_qhd_and_4k_formats(self, mock_run_job):
+        import shutil
+        for fmt in ("1440", "2160"):
+            resp = self.client.post("/api/generate", json={"url": "https://youtu.be/xyz", "format": fmt})
+            self.assertEqual(resp.status_code, 200, f"Expected 200 for format={fmt}, got {resp.get_json()}")
+            job_id = resp.get_json()["job_id"]
+            web_app.job_manager._jobs.pop(job_id, None)
+            job = web_app.jobs.pop(job_id, None)
+            if job and job.get("session_folder"):
+                shutil.rmtree(web_app.OUTPUT_DIR / job["session_folder"], ignore_errors=True)
+
     def test_generate_validates_mode(self):
         resp = self.client.post("/api/generate", json={"url": "https://youtu.be/xyz", "mode": "cloud"})
         self.assertEqual(resp.status_code, 400)

@@ -87,9 +87,9 @@ class TestGamingStreamClipper(unittest.TestCase):
 
         filter_str = build_gaming_filter_complex(top, mid, bot, ass_path=None)
         self.assertIn("[0:v]split=3[raw_top][raw_mid][raw_bot]", filter_str)
-        self.assertIn(f"scale={CANVAS_WIDTH}:340:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:340[v_top]", filter_str)
-        self.assertIn(f"scale={CANVAS_WIDTH}:1100:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:1100[v_mid]", filter_str)
-        self.assertIn(f"scale={CANVAS_WIDTH}:480:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:480:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]", filter_str)
+        self.assertIn(f"scale={CANVAS_WIDTH}:340:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:340[v_top]", filter_str)
+        self.assertIn(f"scale={CANVAS_WIDTH}:1100:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:1100[v_mid]", filter_str)
+        self.assertIn(f"scale={CANVAS_WIDTH}:480:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:480:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]", filter_str)
         self.assertIn("[v_top][v_mid][v_bot]vstack=inputs=3[v_stacked]", filter_str)
         self.assertIn("[v_stacked]null[v_out]", filter_str)
 
@@ -262,8 +262,8 @@ class TestGamingStreamClipper(unittest.TestCase):
         # 1. Default layout: Facecam Atas + Gameplay Bawah (Windah Basudara style)
         filter_str = build_gaming_filter_complex(None, mid, bot, ass_path=None)
         self.assertIn("[0:v]split=2[raw_mid][raw_bot]", filter_str)
-        self.assertIn(f"scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]", filter_str)
-        self.assertIn(f"scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]", filter_str)
+        self.assertIn(f"scale={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{GAMEPLAY_2L_HEIGHT}[v_mid]", filter_str)
+        self.assertIn(f"scale={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:flags=lanczos:force_original_aspect_ratio=increase,crop={CANVAS_WIDTH}:{BOTTOM_HEIGHT}:(in_w-out_w)/2:max(0\\,(in_h-out_h)*0.15)[v_bot]", filter_str)
         self.assertIn("[v_bot][v_mid]vstack=inputs=2[v_stacked]", filter_str)
         self.assertIn("[v_stacked]null[v_out]", filter_str)
 
@@ -274,7 +274,7 @@ class TestGamingStreamClipper(unittest.TestCase):
     def test_08_gameplay_fallback_filter_complex(self):
         """Verifies Full Gameplay 9:16 Center Crop fallback filter complex."""
         fallback_filter = build_gameplay_fallback_filter_complex(1920, 1080, ass_path=None)
-        self.assertIn("scale=1080:1920[v_gameplay]", fallback_filter)
+        self.assertIn("scale=1080:1920:flags=lanczos[v_gameplay]", fallback_filter)
         self.assertIn("[v_gameplay]null[v_out]", fallback_filter)
 
         # With ASS subtitles
