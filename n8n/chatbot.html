@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reef Clipper</title>
+  <link href="https://cdn.jsdelivr.net/npm/@n8n/chat@1.46.5/dist/style.css" rel="stylesheet">
+  <style>
+    :root {
+      --chat--color-primary: #22d3ee;
+      --chat--color-primary-shade-50: #06b6d4;
+      --chat--color-primary-shade-100: #0891b2;
+      --chat--color-secondary: #8b5cf6;
+      --chat--color-white: #f8fafc;
+      --chat--color-dark: #0a0a0f;
+      --chat--header--background: #0b0216;
+      --chat--header--color: #f8fafc;
+      --chat--toggle--background: #22d3ee;
+      --chat--toggle--hover--background: #06b6d4;
+      --chat--toggle--color: #0a0a0f;
+    }
+  </style>
+</head>
+<body style="font-family:system-ui,sans-serif;background:#0a0a0f;color:#f8fafc;padding:40px">
+  <h1>Reef Clipper</h1>
+  <p>Halaman uji chatbot. Klik gelembung di kanan bawah.</p>
+  <script type="module">
+    import { createChat } from "https://cdn.jsdelivr.net/npm/@n8n/chat@1.46.5/dist/chat.bundle.es.js";
+    createChat({
+      webhookUrl: "https://n8n-8zin9lrmtowh.jkt3.sumopod.my.id/webhook/fd61194d-190f-4432-8f20-1dd2e68086c8/chat",
+      initialMessages: ["Halo! Aku asisten Reef Clipper.", "Mau tanya paket, harga, atau jam layanan?"],
+      i18n: { en: { title: "Reef Clipper", subtitle: "Tanya apa saja seputar layanan kami", footer: "", getStarted: "Mulai chat", inputPlaceholder: "Tulis pertanyaan..." } }
+    });
+  </script>
+</body>
+</html>

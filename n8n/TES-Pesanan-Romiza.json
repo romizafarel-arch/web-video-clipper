@@ -1,0 +1,1203 @@
+{
+    "name":  "TES-Pesanan-Romiza",
+    "nodes":  [
+                  {
+                      "parameters":  {
+                                         "rule":  {
+                                                      "interval":  [
+                                                                       {
+                                                                           "triggerAtHour":  0,
+                                                                           "field":  "days"
+                                                                       }
+                                                                   ]
+                                                  }
+                                     },
+                      "type":  "n8n-nodes-base.scheduleTrigger",
+                      "typeVersion":  1.2,
+                      "position":  [
+                                       0,
+                                       0
+                                   ],
+                      "id":  "a57f3504-02b8-43fa-8f13-681cff2b10c1",
+                      "name":  "Midnight Every Day"
+                  },
+                  {
+                      "parameters":  {
+
+                                     },
+                      "type":  "n8n-nodes-base.manualTrigger",
+                      "typeVersion":  1,
+                      "position":  [
+                                       0,
+                                       200
+                                   ],
+                      "id":  "689d10e6-ec19-45ab-9f39-0dd46184ce34",
+                      "name":  "Manual Run"
+                  },
+                  {
+                      "parameters":  {
+                                         "sheetName":  {
+                                                           "mode":  "list",
+                                                           "__rl":  true,
+                                                           "cachedResultName":  "Sheet1",
+                                                           "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit#gid=0",
+                                                           "value":  "gid=0"
+                                                       },
+                                         "documentId":  {
+                                                            "mode":  "list",
+                                                            "__rl":  true,
+                                                            "cachedResultName":  "data_order",
+                                                            "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit?usp=drivesdk",
+                                                            "value":  "19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "type":  "n8n-nodes-base.googleSheets",
+                      "typeVersion":  4.7,
+                      "position":  [
+                                       260,
+                                       100
+                                   ],
+                      "id":  "8f4295e4-cd6e-4eca-b32b-830b5b8fe765",
+                      "name":  "Get data order",
+                      "credentials":  {
+                                          "googleSheetsOAuth2Api":  {
+                                                                        "id":  "T8mBDSF4RHf6q8e5",
+                                                                        "name":  "Google Sheets account"
+                                                                    }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "lt",
+                                                                                                    "type":  "number"
+                                                                                                },
+                                                                                   "rightValue":  5,
+                                                                                   "id":  "e1c4ed99-d63e-43f5-b3e5-c66cc608d0cb",
+                                                                                   "leftValue":  "={{ $json.jumlah_order }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       520,
+                                       100
+                                   ],
+                      "id":  "273b79a8-e7e3-4b1b-9360-359e769dea47",
+                      "name":  "If Jumlah_Order \u003c 5"
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "notEquals",
+                                                                                                    "type":  "string"
+                                                                                                },
+                                                                                   "rightValue":  "Failed",
+                                                                                   "id":  "b40f9d32-41d9-4fcc-bd8a-89f5a4e78ba6",
+                                                                                   "leftValue":  "={{ $json.email_terkirim }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       780,
+                                       "-100"
+                                   ],
+                      "id":  "2d02ff7e-ff70-4624-b2a5-2f9c6b5f893c",
+                      "name":  "If email order failed belum dikirim"
+                  },
+                  {
+                      "parameters":  {
+                                         "text":  "=Halo {{ $json.nama }},\nMohon maaf, pesanan {{ $json.id_order }} ({{ $json.jumlah_order }} klip, {{ $json.menu }}) belum bisa kami proses karena pesanan minimal 5 klip.\nSalam, Reef Clipper (email otomatis, data latihan fiktif)",
+                                         "fromEmail":  "romizafarel@gmail.com",
+                                         "subject":  "=Pesanan {{ $json.id_order }} gagal",
+                                         "emailFormat":  "text",
+                                         "options":  {
+
+                                                     },
+                                         "toEmail":  "={{ $json.email }}"
+                                     },
+                      "type":  "n8n-nodes-base.emailSend",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       1040,
+                                       "-200"
+                                   ],
+                      "id":  "c9f3b356-c61f-4172-b6c9-d267b3502494",
+                      "name":  "Send email order failed",
+                      "credentials":  {
+                                          "smtp":  {
+                                                       "id":  "Wzr2iWzn1dQjWVoL",
+                                                       "name":  "SMTP account"
+                                                   }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "update",
+                                         "columns":  {
+                                                         "value":  {
+                                                                       "id_order":  "={{ $json.id_order }}",
+                                                                       "status":  "Failed",
+                                                                       "email_terkirim":  "Failed"
+                                                                   },
+                                                         "mappingMode":  "defineBelow",
+                                                         "schema":  [
+                                                                        {
+                                                                            "id":  "id_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "id_order",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "nama",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "nama",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "menu",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "menu",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "jumlah_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "jumlah_order",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "status",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "status",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "pembayaran",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "pembayaran",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email_terkirim",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email_terkirim",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        }
+                                                                    ],
+                                                         "attemptToConvertTypes":  false,
+                                                         "matchingColumns":  [
+                                                                                 "id_order"
+                                                                             ],
+                                                         "convertFieldsToString":  false
+                                                     },
+                                         "sheetName":  {
+                                                           "mode":  "list",
+                                                           "__rl":  true,
+                                                           "cachedResultName":  "Sheet1",
+                                                           "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit#gid=0",
+                                                           "value":  "gid=0"
+                                                       },
+                                         "documentId":  {
+                                                            "mode":  "list",
+                                                            "__rl":  true,
+                                                            "cachedResultName":  "data_order",
+                                                            "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit?usp=drivesdk",
+                                                            "value":  "19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "type":  "n8n-nodes-base.googleSheets",
+                      "typeVersion":  4.7,
+                      "position":  [
+                                       1040,
+                                       0
+                                   ],
+                      "id":  "425df3e9-6900-4141-a60a-598bbb90aa74",
+                      "name":  "Update Data order failed",
+                      "credentials":  {
+                                          "googleSheetsOAuth2Api":  {
+                                                                        "id":  "T8mBDSF4RHf6q8e5",
+                                                                        "name":  "Google Sheets account"
+                                                                    }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "options":  {
+
+                                                     },
+                                         "rules":  {
+                                                       "values":  [
+                                                                      {
+                                                                          "outputKey":  "Pending",
+                                                                          "renameOutput":  true,
+                                                                          "conditions":  {
+                                                                                             "options":  {
+                                                                                                             "typeValidation":  "loose",
+                                                                                                             "leftValue":  "",
+                                                                                                             "caseSensitive":  true
+                                                                                                         },
+                                                                                             "conditions":  [
+                                                                                                                {
+                                                                                                                    "operator":  {
+                                                                                                                                     "operation":  "equals",
+                                                                                                                                     "type":  "string"
+                                                                                                                                 },
+                                                                                                                    "rightValue":  "Pending",
+                                                                                                                    "id":  "39e144e0-658d-4d07-bcc5-7f0303fb0330",
+                                                                                                                    "leftValue":  "={{ $json.status }}"
+                                                                                                                }
+                                                                                                            ],
+                                                                                             "combinator":  "and"
+                                                                                         }
+                                                                      },
+                                                                      {
+                                                                          "outputKey":  "Paid",
+                                                                          "renameOutput":  true,
+                                                                          "conditions":  {
+                                                                                             "options":  {
+                                                                                                             "typeValidation":  "loose",
+                                                                                                             "leftValue":  "",
+                                                                                                             "caseSensitive":  true
+                                                                                                         },
+                                                                                             "conditions":  [
+                                                                                                                {
+                                                                                                                    "operator":  {
+                                                                                                                                     "operation":  "equals",
+                                                                                                                                     "type":  "string"
+                                                                                                                                 },
+                                                                                                                    "rightValue":  "Paid",
+                                                                                                                    "id":  "adde342c-9690-4073-83a2-91209e16a32e",
+                                                                                                                    "leftValue":  "={{ $json.status }}"
+                                                                                                                }
+                                                                                                            ],
+                                                                                             "combinator":  "and"
+                                                                                         }
+                                                                      },
+                                                                      {
+                                                                          "outputKey":  "Cancelled",
+                                                                          "renameOutput":  true,
+                                                                          "conditions":  {
+                                                                                             "options":  {
+                                                                                                             "typeValidation":  "loose",
+                                                                                                             "leftValue":  "",
+                                                                                                             "caseSensitive":  true
+                                                                                                         },
+                                                                                             "conditions":  [
+                                                                                                                {
+                                                                                                                    "operator":  {
+                                                                                                                                     "operation":  "equals",
+                                                                                                                                     "type":  "string"
+                                                                                                                                 },
+                                                                                                                    "rightValue":  "Cancelled",
+                                                                                                                    "id":  "fca4ecf3-0c4c-4e8d-a439-3c3ccbc1a616",
+                                                                                                                    "leftValue":  "={{ $json.status }}"
+                                                                                                                }
+                                                                                                            ],
+                                                                                             "combinator":  "and"
+                                                                                         }
+                                                                      }
+                                                                  ]
+                                                   }
+                                     },
+                      "type":  "n8n-nodes-base.switch",
+                      "typeVersion":  3.2,
+                      "position":  [
+                                       780,
+                                       300
+                                   ],
+                      "id":  "1b4828bd-8877-45eb-855b-31b39ccfc85e",
+                      "name":  "Switch Status Pesanan"
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "notEquals",
+                                                                                                    "type":  "string"
+                                                                                                },
+                                                                                   "rightValue":  "Pending",
+                                                                                   "id":  "1e6f16bc-48fd-4504-b4b1-4efa8bb00dbd",
+                                                                                   "leftValue":  "={{ $json.email_terkirim }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       1040,
+                                       200
+                                   ],
+                      "id":  "c878a662-b935-44ee-8129-991b460e82d8",
+                      "name":  "If email Pending belum dikirim"
+                  },
+                  {
+                      "parameters":  {
+                                         "text":  "=Halo {{ $json.nama }},\nPesanan {{ $json.id_order }} ({{ $json.jumlah_order }} klip, {{ $json.menu }}) sudah kami terima dan menunggu pembayaran.\nSalam, Reef Clipper (email otomatis, data latihan fiktif)",
+                                         "fromEmail":  "romizafarel@gmail.com",
+                                         "subject":  "=Pesanan {{ $json.id_order }} menunggu pembayaran",
+                                         "emailFormat":  "text",
+                                         "options":  {
+
+                                                     },
+                                         "toEmail":  "={{ $json.email }}"
+                                     },
+                      "type":  "n8n-nodes-base.emailSend",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       1300,
+                                       150
+                                   ],
+                      "id":  "81bec3a7-37ca-4ac4-9e55-d95e01b810fe",
+                      "name":  "Send email Pending",
+                      "credentials":  {
+                                          "smtp":  {
+                                                       "id":  "Wzr2iWzn1dQjWVoL",
+                                                       "name":  "SMTP account"
+                                                   }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "update",
+                                         "columns":  {
+                                                         "value":  {
+                                                                       "id_order":  "={{ $json.id_order }}",
+                                                                       "email_terkirim":  "Pending"
+                                                                   },
+                                                         "mappingMode":  "defineBelow",
+                                                         "schema":  [
+                                                                        {
+                                                                            "id":  "id_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "id_order",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "nama",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "nama",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "menu",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "menu",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "jumlah_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "jumlah_order",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "status",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "status",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "pembayaran",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "pembayaran",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email_terkirim",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email_terkirim",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        }
+                                                                    ],
+                                                         "attemptToConvertTypes":  false,
+                                                         "matchingColumns":  [
+                                                                                 "id_order"
+                                                                             ],
+                                                         "convertFieldsToString":  false
+                                                     },
+                                         "sheetName":  {
+                                                           "mode":  "list",
+                                                           "__rl":  true,
+                                                           "cachedResultName":  "Sheet1",
+                                                           "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit#gid=0",
+                                                           "value":  "gid=0"
+                                                       },
+                                         "documentId":  {
+                                                            "mode":  "list",
+                                                            "__rl":  true,
+                                                            "cachedResultName":  "data_order",
+                                                            "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit?usp=drivesdk",
+                                                            "value":  "19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "type":  "n8n-nodes-base.googleSheets",
+                      "typeVersion":  4.7,
+                      "position":  [
+                                       1300,
+                                       300
+                                   ],
+                      "id":  "e08d2dae-6059-40cf-a426-3f304be3c3bf",
+                      "name":  "Update Data order Pending",
+                      "credentials":  {
+                                          "googleSheetsOAuth2Api":  {
+                                                                        "id":  "T8mBDSF4RHf6q8e5",
+                                                                        "name":  "Google Sheets account"
+                                                                    }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "equals",
+                                                                                                    "type":  "string"
+                                                                                                },
+                                                                                   "rightValue":  "Lunas",
+                                                                                   "id":  "a96cf23b-5ffb-476f-a184-54d31b180cfb",
+                                                                                   "leftValue":  "={{ $json.pembayaran }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       1040,
+                                       450
+                                   ],
+                      "id":  "75f25189-a66b-4fe2-981f-d7a8a4dfb143",
+                      "name":  "If payment done"
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "notEquals",
+                                                                                                    "type":  "string"
+                                                                                                },
+                                                                                   "rightValue":  "Paid",
+                                                                                   "id":  "44059821-b39a-417a-a36d-ae123f3eb548",
+                                                                                   "leftValue":  "={{ $json.email_terkirim }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       1300,
+                                       450
+                                   ],
+                      "id":  "b0c940a0-8e5a-4ecb-b28c-a39fd1221d09",
+                      "name":  "If email Paid belum dikirim"
+                  },
+                  {
+                      "parameters":  {
+                                         "text":  "=Halo {{ $json.nama }},\nTerima kasih, pembayaran pesanan {{ $json.id_order }} sudah kami terima. Pesanan sedang diproses.\nSalam, Reef Clipper (email otomatis, data latihan fiktif)",
+                                         "fromEmail":  "romizafarel@gmail.com",
+                                         "subject":  "=Pembayaran pesanan {{ $json.id_order }} diterima",
+                                         "emailFormat":  "text",
+                                         "options":  {
+
+                                                     },
+                                         "toEmail":  "={{ $json.email }}"
+                                     },
+                      "type":  "n8n-nodes-base.emailSend",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       1560,
+                                       400
+                                   ],
+                      "id":  "f1f92aee-0442-4563-b023-0153c091bc6b",
+                      "name":  "Send email Paid",
+                      "credentials":  {
+                                          "smtp":  {
+                                                       "id":  "Wzr2iWzn1dQjWVoL",
+                                                       "name":  "SMTP account"
+                                                   }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "update",
+                                         "columns":  {
+                                                         "value":  {
+                                                                       "id_order":  "={{ $json.id_order }}",
+                                                                       "status":  "Paid",
+                                                                       "email_terkirim":  "Paid"
+                                                                   },
+                                                         "mappingMode":  "defineBelow",
+                                                         "schema":  [
+                                                                        {
+                                                                            "id":  "id_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "id_order",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "nama",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "nama",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "menu",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "menu",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "jumlah_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "jumlah_order",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "status",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "status",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "pembayaran",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "pembayaran",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email_terkirim",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email_terkirim",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        }
+                                                                    ],
+                                                         "attemptToConvertTypes":  false,
+                                                         "matchingColumns":  [
+                                                                                 "id_order"
+                                                                             ],
+                                                         "convertFieldsToString":  false
+                                                     },
+                                         "sheetName":  {
+                                                           "mode":  "list",
+                                                           "__rl":  true,
+                                                           "cachedResultName":  "Sheet1",
+                                                           "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit#gid=0",
+                                                           "value":  "gid=0"
+                                                       },
+                                         "documentId":  {
+                                                            "mode":  "list",
+                                                            "__rl":  true,
+                                                            "cachedResultName":  "data_order",
+                                                            "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit?usp=drivesdk",
+                                                            "value":  "19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "type":  "n8n-nodes-base.googleSheets",
+                      "typeVersion":  4.7,
+                      "position":  [
+                                       1560,
+                                       550
+                                   ],
+                      "id":  "f90cbc8a-e911-4280-8fd6-333c39c231bb",
+                      "name":  "Update Data order Paid",
+                      "credentials":  {
+                                          "googleSheetsOAuth2Api":  {
+                                                                        "id":  "T8mBDSF4RHf6q8e5",
+                                                                        "name":  "Google Sheets account"
+                                                                    }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "unit":  "minutes",
+                                         "amount":  1
+                                     },
+                      "type":  "n8n-nodes-base.wait",
+                      "typeVersion":  1.1,
+                      "position":  [
+                                       1040,
+                                       700
+                                   ],
+                      "id":  "30f71962-07cb-4b8f-b883-9f9a0047922c",
+                      "name":  "Wait 1 hour"
+                  },
+                  {
+                      "parameters":  {
+                                         "looseTypeValidation":  true,
+                                         "options":  {
+
+                                                     },
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "typeValidation":  "loose",
+                                                                            "leftValue":  "",
+                                                                            "caseSensitive":  true
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "operator":  {
+                                                                                                    "operation":  "notEquals",
+                                                                                                    "type":  "string"
+                                                                                                },
+                                                                                   "rightValue":  "Cancelled",
+                                                                                   "id":  "5dcf6e05-e04e-4467-a894-c7684d73dc75",
+                                                                                   "leftValue":  "={{ $json.email_terkirim }}"
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        }
+                                     },
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       1300,
+                                       700
+                                   ],
+                      "id":  "0c1e52fe-3070-4c0f-9252-b642f1297159",
+                      "name":  "If email Cancelled belum dikirim"
+                  },
+                  {
+                      "parameters":  {
+                                         "text":  "=Halo {{ $json.nama }},\nPesanan {{ $json.id_order }} telah dibatalkan. Bila ini keliru, silakan hubungi admin Reef Clipper.\nSalam, Reef Clipper (email otomatis, data latihan fiktif)",
+                                         "fromEmail":  "romizafarel@gmail.com",
+                                         "subject":  "=Pesanan {{ $json.id_order }} dibatalkan",
+                                         "emailFormat":  "text",
+                                         "options":  {
+
+                                                     },
+                                         "toEmail":  "={{ $json.email }}"
+                                     },
+                      "type":  "n8n-nodes-base.emailSend",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       1560,
+                                       650
+                                   ],
+                      "id":  "dea74319-2ad8-46fb-b2c2-da468a22ca28",
+                      "name":  "Send email Cancelled",
+                      "credentials":  {
+                                          "smtp":  {
+                                                       "id":  "Wzr2iWzn1dQjWVoL",
+                                                       "name":  "SMTP account"
+                                                   }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "update",
+                                         "columns":  {
+                                                         "value":  {
+                                                                       "id_order":  "={{ $json.id_order }}",
+                                                                       "status":  "Cancelled",
+                                                                       "email_terkirim":  "Cancelled"
+                                                                   },
+                                                         "mappingMode":  "defineBelow",
+                                                         "schema":  [
+                                                                        {
+                                                                            "id":  "id_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "id_order",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "nama",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "nama",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "menu",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "menu",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "jumlah_order",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "jumlah_order",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "status",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "status",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "pembayaran",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "pembayaran",
+                                                                            "type":  "string",
+                                                                            "removed":  true,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        },
+                                                                        {
+                                                                            "id":  "email_terkirim",
+                                                                            "canBeUsedToMatch":  true,
+                                                                            "required":  false,
+                                                                            "displayName":  "email_terkirim",
+                                                                            "type":  "string",
+                                                                            "removed":  false,
+                                                                            "display":  true,
+                                                                            "defaultMatch":  false
+                                                                        }
+                                                                    ],
+                                                         "attemptToConvertTypes":  false,
+                                                         "matchingColumns":  [
+                                                                                 "id_order"
+                                                                             ],
+                                                         "convertFieldsToString":  false
+                                                     },
+                                         "sheetName":  {
+                                                           "mode":  "list",
+                                                           "__rl":  true,
+                                                           "cachedResultName":  "Sheet1",
+                                                           "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit#gid=0",
+                                                           "value":  "gid=0"
+                                                       },
+                                         "documentId":  {
+                                                            "mode":  "list",
+                                                            "__rl":  true,
+                                                            "cachedResultName":  "data_order",
+                                                            "cachedResultUrl":  "https://docs.google.com/spreadsheets/d/19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ/edit?usp=drivesdk",
+                                                            "value":  "19MJAgb_V3D1wE333D-_stcaLHfKTld2Tpm2HQAzW7GQ"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "type":  "n8n-nodes-base.googleSheets",
+                      "typeVersion":  4.7,
+                      "position":  [
+                                       1560,
+                                       800
+                                   ],
+                      "id":  "06d65343-97d0-4331-8bed-56020a327635",
+                      "name":  "Update Data order Cancelled",
+                      "credentials":  {
+                                          "googleSheetsOAuth2Api":  {
+                                                                        "id":  "T8mBDSF4RHf6q8e5",
+                                                                        "name":  "Google Sheets account"
+                                                                    }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "content":  "Tujuan: proses pesanan dari sheet data_order dan kirim email sesuai status tanpa email ganda.\nPemicu: Schedule tiap tengah malam (Asia/Jakarta) dan Manual Run.\nKolom wajib: id_order, email, jumlah_order, status, pembayaran, email_terkirim.\nKredensial: Google Sheets account, SMTP account (nama saja).\nWait 1 hour sedang diatur 1 menit untuk uji; kembalikan ke 1 Hours setelah lulus.",
+                                         "width":  420,
+                                         "height":  300
+                                     },
+                      "type":  "n8n-nodes-base.stickyNote",
+                      "typeVersion":  1,
+                      "position":  [
+                                       0,
+                                       380
+                                   ],
+                      "id":  "da2788cc-500e-4b0e-8127-5386ab236179",
+                      "name":  "Sticky Note"
+                  }
+              ],
+    "pinData":  {
+
+                },
+    "connections":  {
+                        "Midnight Every Day":  {
+                                                   "main":  [
+                                                                [
+                                                                    {
+                                                                        "node":  "Get data order",
+                                                                        "type":  "main",
+                                                                        "index":  0
+                                                                    }
+                                                                ]
+                                                            ]
+                                               },
+                        "Manual Run":  {
+                                           "main":  [
+                                                        [
+                                                            {
+                                                                "node":  "Get data order",
+                                                                "type":  "main",
+                                                                "index":  0
+                                                            }
+                                                        ]
+                                                    ]
+                                       },
+                        "Get data order":  {
+                                               "main":  [
+                                                            [
+                                                                {
+                                                                    "node":  "If Jumlah_Order \u003c 5",
+                                                                    "type":  "main",
+                                                                    "index":  0
+                                                                }
+                                                            ]
+                                                        ]
+                                           },
+                        "If Jumlah_Order \u003c 5":  {
+                                                         "main":  [
+                                                                      [
+                                                                          {
+                                                                              "node":  "If email order failed belum dikirim",
+                                                                              "type":  "main",
+                                                                              "index":  0
+                                                                          }
+                                                                      ],
+                                                                      [
+                                                                          {
+                                                                              "node":  "Switch Status Pesanan",
+                                                                              "type":  "main",
+                                                                              "index":  0
+                                                                          }
+                                                                      ]
+                                                                  ]
+                                                     },
+                        "If email order failed belum dikirim":  {
+                                                                    "main":  [
+                                                                                 [
+                                                                                     {
+                                                                                         "node":  "Send email order failed",
+                                                                                         "type":  "main",
+                                                                                         "index":  0
+                                                                                     },
+                                                                                     {
+                                                                                         "node":  "Update Data order failed",
+                                                                                         "type":  "main",
+                                                                                         "index":  0
+                                                                                     }
+                                                                                 ]
+                                                                             ]
+                                                                },
+                        "Switch Status Pesanan":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "If email Pending belum dikirim",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ],
+                                                                   [
+                                                                       {
+                                                                           "node":  "If payment done",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ],
+                                                                   [
+                                                                       {
+                                                                           "node":  "Wait 1 hour",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "If email Pending belum dikirim":  {
+                                                               "main":  [
+                                                                            [
+                                                                                {
+                                                                                    "node":  "Send email Pending",
+                                                                                    "type":  "main",
+                                                                                    "index":  0
+                                                                                },
+                                                                                {
+                                                                                    "node":  "Update Data order Pending",
+                                                                                    "type":  "main",
+                                                                                    "index":  0
+                                                                                }
+                                                                            ]
+                                                                        ]
+                                                           },
+                        "If payment done":  {
+                                                "main":  [
+                                                             [
+                                                                 {
+                                                                     "node":  "If email Paid belum dikirim",
+                                                                     "type":  "main",
+                                                                     "index":  0
+                                                                 }
+                                                             ]
+                                                         ]
+                                            },
+                        "If email Paid belum dikirim":  {
+                                                            "main":  [
+                                                                         [
+                                                                             {
+                                                                                 "node":  "Send email Paid",
+                                                                                 "type":  "main",
+                                                                                 "index":  0
+                                                                             },
+                                                                             {
+                                                                                 "node":  "Update Data order Paid",
+                                                                                 "type":  "main",
+                                                                                 "index":  0
+                                                                             }
+                                                                         ]
+                                                                     ]
+                                                        },
+                        "Wait 1 hour":  {
+                                            "main":  [
+                                                         [
+                                                             {
+                                                                 "node":  "If email Cancelled belum dikirim",
+                                                                 "type":  "main",
+                                                                 "index":  0
+                                                             }
+                                                         ]
+                                                     ]
+                                        },
+                        "If email Cancelled belum dikirim":  {
+                                                                 "main":  [
+                                                                              [
+                                                                                  {
+                                                                                      "node":  "Send email Cancelled",
+                                                                                      "type":  "main",
+                                                                                      "index":  0
+                                                                                  },
+                                                                                  {
+                                                                                      "node":  "Update Data order Cancelled",
+                                                                                      "type":  "main",
+                                                                                      "index":  0
+                                                                                  }
+                                                                              ]
+                                                                          ]
+                                                             }
+                    },
+    "active":  false,
+    "settings":  {
+                     "executionOrder":  "v1",
+                     "timezone":  "Asia/Jakarta",
+                     "errorWorkflow":  "Sj3BgFQeJMedDTAo"
+                 },
+    "tags":  [
+
+             ]
+}

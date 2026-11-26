@@ -1,0 +1,33 @@
+kode_produk,nama_produk,deskripsi,harga,kategori,stok,rating,link_produk
+PK-01,Paket Mulai 3 Klip,Cocok untuk mencoba satu video pendek. Dapat 3 klip vertikal 9:16 dengan subtitle,30000,Paket Klip,99,4.6,https://reefclipper.example/produk/PK-01
+PK-02,Paket 5 Klip,Pilihan paling populer untuk satu episode podcast atau vlog,50000,Paket Klip,99,4.8,https://reefclipper.example/produk/PK-02
+PK-03,Paket 10 Klip,Satu video panjang jadi 10 short siap posting,90000,Paket Klip,99,4.7,https://reefclipper.example/produk/PK-03
+PK-04,Paket 20 Klip,Untuk kreator yang rutin unggah setiap hari,170000,Paket Klip,0,4.5,https://reefclipper.example/produk/PK-04
+PK-05,Paket Podcast Mingguan,Empat episode podcast per bulan dengan masing-masing 5 klip,180000,Paket Klip,40,4.9,https://reefclipper.example/produk/PK-05
+PK-06,Paket Webinar,Webinar panjang dipotong jadi 8 klip materi inti,75000,Paket Klip,60,4.4,https://reefclipper.example/produk/PK-06
+PK-07,Paket Streamer,Momen terbaik live stream jadi 6 klip,60000,Paket Klip,80,4.6,https://reefclipper.example/produk/PK-07
+PK-08,Paket Hemat Bulanan,30 klip untuk satu bulan penuh,240000,Paket Klip,25,4.7,https://reefclipper.example/produk/PK-08
+GS-01,Subtitle Karaoke Glow,Kata yang sedang diucapkan menyala seperti karaoke. Harga per klip,10000,Gaya Subtitle,99,4.9,https://reefclipper.example/produk/GS-01
+GS-02,Subtitle Kuning Bold,Teks kuning tebal dengan outline hitam gaya TikTok. Harga per klip,12000,Gaya Subtitle,99,4.7,https://reefclipper.example/produk/GS-02
+GS-03,Subtitle Minimal,Teks putih bersih dan ringan untuk video yang tenang. Harga per klip,8000,Gaya Subtitle,99,4.3,https://reefclipper.example/produk/GS-03
+GS-04,Subtitle Pop Highlight,Kata kunci membesar dan berwarna saat diucapkan. Harga per klip,15000,Gaya Subtitle,99,4.8,https://reefclipper.example/produk/GS-04
+GS-05,Subtitle Outline Hitam Tebal,Huruf besar dengan stroke hitam tebal agar terbaca di semua latar. Harga per klip,10000,Gaya Subtitle,99,4.6,https://reefclipper.example/produk/GS-05
+GS-06,Subtitle Putih Bersih,Putih polos dengan bayangan tipis. Harga per klip,8000,Gaya Subtitle,99,4.2,https://reefclipper.example/produk/GS-06
+GS-07,Subtitle Neon Cyan,Teks cyan bernuansa neon cocok untuk konten gaming. Harga per klip,14000,Gaya Subtitle,50,4.5,https://reefclipper.example/produk/GS-07
+GS-08,Subtitle Pink Gradien,Teks gradasi cyan ke pink untuk konten gaya hidup. Harga per klip,13000,Gaya Subtitle,50,4.4,https://reefclipper.example/produk/GS-08
+MF-01,Framing Podcast,Kamera mengikuti pembicara yang aktif dalam percakapan,0,Mode Framing,99,4.8,https://reefclipper.example/produk/MF-01
+MF-02,Framing Dual,Dua pembicara tampil bersamaan dalam satu frame vertikal,0,Mode Framing,99,4.6,https://reefclipper.example/produk/MF-02
+MF-03,Framing Single,Satu subjek tetap di tengah frame 9:16,0,Mode Framing,99,4.7,https://reefclipper.example/produk/MF-03
+MF-04,Framing Center,Potong tepat di tengah video tanpa pelacakan,0,Mode Framing,99,4.2,https://reefclipper.example/produk/MF-04
+MF-05,Framing Gaming,Layout untuk gameplay dengan kamera wajah di pojok,0,Mode Framing,99,4.5,https://reefclipper.example/produk/MF-05
+AD-01,Add-on Silence Cutter,Jeda kosong dipotong otomatis agar tempo klip lebih rapat. Harga per klip,3000,Add-on,99,4.7,https://reefclipper.example/produk/AD-01
+AD-02,Add-on Trim Presisi,Geser titik awal dan akhir klip sampai milidetik. Harga per klip,2000,Add-on,99,4.6,https://reefclipper.example/produk/AD-02
+AD-03,Add-on Edit Subtitle,Perbaiki teks subtitle sebelum export. Harga per klip,2000,Add-on,99,4.5,https://reefclipper.example/produk/AD-03
+AD-04,Add-on Upload Font Kustom,Pakai font sendiri untuk subtitle. Harga per order,5000,Add-on,99,4.4,https://reefclipper.example/produk/AD-04
+AD-05,Add-on Re-render Ulang,Render ulang klip setelah mengubah gaya atau potongan. Harga per klip,2500,Add-on,99,4.3,https://reefclipper.example/produk/AD-05
+AD-06,Add-on Export 1080p Hardsub,Hasil MP4 1080p dengan subtitle menempel dan tanpa watermark. Harga per order,0,Add-on,99,4.8,https://reefclipper.example/produk/AD-06
+AD-07,Add-on Transkripsi Bahasa Indonesia,Transkripsi otomatis untuk video berbahasa Indonesia. Harga per order,0,Add-on,99,4.6,https://reefclipper.example/produk/AD-07
+AD-08,Add-on Transkripsi Bahasa Inggris,Transkripsi otomatis untuk video berbahasa Inggris. Harga per order,0,Add-on,99,4.6,https://reefclipper.example/produk/AD-08
+AD-09,Add-on Face Tracking,Wajah pembicara dijaga di tengah frame vertikal. Harga per order,0,Add-on,99,4.7,https://reefclipper.example/produk/AD-09
+AD-10,Add-on Prioritas Antrean,Order diproses lebih dulu dari antrean biasa. Harga per order,20000,Add-on,10,4.5,https://reefclipper.example/produk/AD-10
+AD-11,Add-on Saran Judul dan Hook,Rekomendasi judul pembuka tiap klip. Harga per order,15000,Add-on,30,4.2,https://reefclipper.example/produk/AD-11

@@ -1,0 +1,11 @@
+kode,nama,kategori,deskripsi,tersedia,harga
+PK-01,Paket Mulai 3 Klip,Paket Klip,Cocok untuk mencoba satu video pendek. Dapat 3 klip vertikal 9:16 dengan subtitle,ya,30000
+PK-02,Paket 5 Klip,Paket Klip,Pilihan paling populer untuk satu episode podcast atau vlog,ya,50000
+PK-03,Paket 10 Klip,Paket Klip,Satu video panjang jadi 10 short siap posting,ya,90000
+PK-04,Paket 20 Klip,Paket Klip,Untuk kreator yang rutin unggah setiap hari,tidak,170000
+GS-01,Subtitle Karaoke Glow,Gaya Subtitle,Kata yang sedang diucapkan menyala seperti karaoke. Harga per klip,ya,10000
+GS-02,Subtitle Kuning Bold,Gaya Subtitle,Teks kuning tebal dengan outline hitam gaya TikTok. Harga per klip,ya,12000
+GS-04,Subtitle Pop Highlight,Gaya Subtitle,Kata kunci membesar dan berwarna saat diucapkan. Harga per klip,ya,15000
+AD-01,Add-on Silence Cutter,Add-on,Jeda kosong dipotong otomatis agar tempo klip lebih rapat. Harga per klip,ya,3000
+AD-02,Add-on Trim Presisi,Add-on,Geser titik awal dan akhir klip sampai milidetik. Harga per klip,ya,2000
+AD-10,Add-on Prioritas Antrean,Add-on,Order diproses lebih dulu dari antrean biasa. Harga per order,ya,20000

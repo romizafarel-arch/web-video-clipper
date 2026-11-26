@@ -1,0 +1,32 @@
+REEF CLIPPER - INFO USAHA DAN FAQ
+
+Reef Clipper mengubah video panjang (podcast, vlog, stream, webinar) menjadi short vertikal 9:16 lengkap dengan subtitle, siap diposting ke TikTok, Reels, dan YouTube Shorts.
+
+Jam layanan admin: Senin-Sabtu, 09.00-21.00 WIB. Order paket klip diproses setiap hari.
+Pembayaran: transfer bank dan QRIS.
+Kontak admin: lewat chat ini atau email admin@reefclipper.example.
+Estimasi pengerjaan: paket 3 dan 5 klip selesai maksimal 1 hari, paket 10 klip maksimal 2 hari. Add-on Prioritas Antrean memajukan order ke urutan pertama.
+
+Tanya: Video apa saja yang bisa diproses?
+Jawab: Link YouTube publik atau file MP4/MOV. Podcast, vlog, stream, sampai webinar.
+
+Tanya: Apakah subtitle bisa berbahasa Indonesia?
+Jawab: Bisa. Transkripsi mendukung Bahasa Indonesia dan Inggris, dan teksnya tetap bisa diedit.
+
+Tanya: Apakah ada watermark?
+Jawab: Tidak. Hasil export MP4 bebas watermark, resolusi 1080p.
+
+Tanya: Apa itu Silence Cutter?
+Jawab: Add-on yang memotong jeda kosong otomatis supaya tempo klip lebih rapat. Harga Rp3.000 per klip.
+
+Tanya: Apakah titik awal dan akhir klip bisa diatur?
+Jawab: Bisa. Add-on Trim Presisi menggeser titik awal dan akhir sampai milidetik. Harga Rp2.000 per klip.
+
+Tanya: Ada mode gratis?
+Jawab: Ada. Mode Lokal gratis dan berjalan di perangkat sendiri. Mode Cloud API memakai API key Gemini atau OpenAI milik sendiri, biayanya sesuai kuota API.
+
+Tanya: Bisa untuk video game atau stream?
+Jawab: Bisa. Ada mode framing Gaming, selain Podcast, Dual, Single, dan Center.
+
+Tanya: Apakah bisa pesan untuk banyak video sekaligus?
+Jawab: Bisa. Hubungi admin untuk paket kolektif dan jadwal pengerjaan.
