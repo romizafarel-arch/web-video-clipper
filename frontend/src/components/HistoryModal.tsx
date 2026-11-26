@@ -229,6 +229,14 @@ export const HistoryModal: FC<HistoryModalProps> = ({
       web_url: clip.web_url,
       vtt_url: clip.vtt_url || null,
       score: clip.score,
+      framing_mode: clip.framing_mode,
+      gaming_preset: clip.gaming_preset,
+      gaming_layout: clip.gaming_layout,
+      subtitle_style: clip.subtitle_style,
+      font_family: clip.font_family,
+      hook_sentence: clip.hook_sentence,
+      enable_sfx: clip.enable_sfx,
+      remove_silence: clip.remove_silence,
     });
   };
 
@@ -240,13 +248,9 @@ export const HistoryModal: FC<HistoryModalProps> = ({
     ) {
       setPreviewClip({
         ...previewClip,
-        web_url: updatedClip.web_url,
+        ...updatedClip,
+        score: updatedClip.score ?? previewClip.score,
         vtt_url: updatedClip.vtt_url,
-        start_time: updatedClip.start_time,
-        end_time: updatedClip.end_time,
-        aspect_ratio: updatedClip.aspect_ratio,
-        title: updatedClip.title,
-        hook_sentence: updatedClip.hook_sentence,
       });
     }
 

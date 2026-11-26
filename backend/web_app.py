@@ -2177,6 +2177,13 @@ def get_history():
                         "created_at": datetime.fromtimestamp(fp.stat().st_mtime).strftime("%d %b %Y, %H:%M"),
                         "start_time": s.get("start_time"),
                         "end_time": s.get("end_time"),
+                        "framing_mode": s.get("framing_mode"),
+                        "subtitle_style": s.get("subtitle_style"),
+                        "font_family": s.get("font_family"),
+                        "gaming_preset": s.get("gaming_preset"),
+                        "gaming_layout": s.get("gaming_layout"),
+                        "enable_sfx": s.get("enable_sfx"),
+                        "remove_silence": s.get("remove_silence"),
                     }
                     session_shorts.append(item)
                     flat_items.append(item)

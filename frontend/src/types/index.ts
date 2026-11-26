@@ -129,6 +129,7 @@ export interface HistoryShort {
   framing_mode?: FramingMode;
   gaming_preset?: string;
   gaming_layout?: GamingLayout;
+  subtitle_style?: SubtitleStyle;
   font_family?: string;
   font_size_scale?: SubtitleFontSizeScale;
 }
@@ -297,7 +298,11 @@ export interface GeneratedShort {
   framing_mode?: FramingMode;
   gaming_preset?: string;
   gaming_layout?: GamingLayout;
+  subtitle_style?: SubtitleStyle;
   font_family?: string;
+  hook_sentence?: string;
+  enable_sfx?: boolean;
+  remove_silence?: boolean;
   clip_index?: number;
 }
 

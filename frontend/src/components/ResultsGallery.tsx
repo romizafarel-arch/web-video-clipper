@@ -63,6 +63,12 @@ export const ResultsGallery: FC<ResultsGalleryProps> = ({
       score: short.score,
       framing_mode: short.framing_mode,
       gaming_preset: short.gaming_preset,
+      gaming_layout: short.gaming_layout,
+      subtitle_style: short.subtitle_style,
+      font_family: short.font_family,
+      hook_sentence: short.hook_sentence,
+      enable_sfx: short.enable_sfx,
+      remove_silence: short.remove_silence,
     });
   };
 

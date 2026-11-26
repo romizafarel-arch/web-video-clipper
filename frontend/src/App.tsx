@@ -1,15 +1,26 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'sonner';
 import { Film } from 'lucide-react';
 import { Header } from './components/Header';
-import { StudioWorkspace } from './components/StudioWorkspace';
 import { GeneratorForm } from './components/GeneratorForm';
-import { CampaignHubView } from './components/CampaignHubView';
 import { JobProgressCard } from './components/JobProgressCard';
-import { HistoryModal } from './components/HistoryModal';
-import { ClipReviewPanel } from './components/ClipReviewPanel';
-import { SettingsModal } from './components/SettingsModal';
 import { Button } from './components/ui/button';
+
+const StudioWorkspace = lazy(() =>
+  import('./components/StudioWorkspace').then((m) => ({ default: m.StudioWorkspace }))
+);
+const CampaignHubView = lazy(() =>
+  import('./components/CampaignHubView').then((m) => ({ default: m.CampaignHubView }))
+);
+const HistoryModal = lazy(() =>
+  import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal }))
+);
+const ClipReviewPanel = lazy(() =>
+  import('./components/ClipReviewPanel').then((m) => ({ default: m.ClipReviewPanel }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import type { AppConfig, AppViewMode, Campaign, GeneratePayload, JobState, JobResult, GeneratedShort, HistoryShort, SubtitleStyle, EditableClip, EditClipResponse, FramingMode, SessionAnalysis } from './types';
 import {
   fetchConfig,
@@ -312,13 +323,9 @@ export function App() {
           if (matches) {
             return {
               ...s,
-              web_url: updatedClip.web_url,
+              ...updatedClip,
+              score: updatedClip.score ?? s.score,
               vtt_url: updatedClip.vtt_url || undefined,
-              start_time: updatedClip.start_time,
-              end_time: updatedClip.end_time,
-              aspect_ratio: updatedClip.aspect_ratio,
-              title: updatedClip.title,
-              hook_sentence: updatedClip.hook_sentence,
             };
           }
           return s;
@@ -439,8 +446,11 @@ export function App() {
       framing_mode: selectedClip.framing_mode || framingMode,
       gaming_preset: selectedClip.gaming_preset,
       gaming_layout: selectedClip.gaming_layout,
-      subtitle_style: subtitleStyle,
+      subtitle_style: selectedClip.subtitle_style || subtitleStyle,
       font_family: selectedClip.font_family || fontFamily,
+      hook_sentence: selectedClip.hook_sentence,
+      enable_sfx: selectedClip.enable_sfx,
+      remove_silence: selectedClip.remove_silence,
     };
   }, [selectedClip, jobResult, aspectRatio, framingMode, subtitleStyle, fontFamily]);
 
@@ -478,12 +488,14 @@ export function App() {
       <main className="flex-1 w-full max-w-[1536px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
         {viewMode === 'campaigns' ? (
           <div className="w-full animate-in fade-in duration-200">
-            <CampaignHubView
-              config={config}
-              activeCampaignId={activeCampaign?.id ?? null}
-              onSelectCampaign={handleSelectCampaignForWork}
-              onOpenSettings={() => setIsSettingsOpen(true)}
-            />
+            <Suspense fallback={<div className="py-16 text-center text-sm text-zinc-400">Memuat Campaign Hub...</div>}>
+              <CampaignHubView
+                config={config}
+                activeCampaignId={activeCampaign?.id ?? null}
+                onSelectCampaign={handleSelectCampaignForWork}
+                onOpenSettings={() => setIsSettingsOpen(true)}
+              />
+            </Suspense>
           </div>
         ) : viewMode === 'clipper' ? (
           <div className="w-full max-w-7xl mx-auto space-y-6 animate-in fade-in duration-200">
@@ -518,13 +530,15 @@ export function App() {
 
             {review && (
               <div ref={reviewRef} className="animate-in fade-in duration-300 scroll-mt-4">
-                <ClipReviewPanel
-                  key={review.folder_name}
-                  analysis={review}
-                  isBusy={isStartingRender}
-                  onRender={handleRenderSelected}
-                  onDiscard={handleDiscardReview}
-                />
+                <Suspense fallback={null}>
+                  <ClipReviewPanel
+                    key={review.folder_name}
+                    analysis={review}
+                    isBusy={isStartingRender}
+                    onRender={handleRenderSelected}
+                    onDiscard={handleDiscardReview}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -545,16 +559,18 @@ export function App() {
           </div>
         ) : (
           <div className="w-full animate-in fade-in duration-200">
-            <StudioWorkspace
-              clips={studioClips}
-              selected={selectedClip}
-              editable={editableClip}
-              activeCampaign={activeCampaign}
-              onSelect={setSelectedClip}
-              onClipSaved={handleClipUpdated}
-              onClipVideoUrlUpdated={handleClipVideoUrlUpdated}
-              onNewClip={() => setViewMode('clipper')}
-            />
+            <Suspense fallback={<div className="py-16 text-center text-sm text-zinc-400">Memuat Studio...</div>}>
+              <StudioWorkspace
+                clips={studioClips}
+                selected={selectedClip}
+                editable={editableClip}
+                activeCampaign={activeCampaign}
+                onSelect={setSelectedClip}
+                onClipSaved={handleClipUpdated}
+                onClipVideoUrlUpdated={handleClipVideoUrlUpdated}
+                onNewClip={() => setViewMode('clipper')}
+              />
+            </Suspense>
           </div>
         )}
       </main>
@@ -564,27 +580,35 @@ export function App() {
         <p>Reef Clipper • Studio Pemotong Video YouTube ke Klip Pendek</p>
       </footer>
 
-      <HistoryModal
-        isOpen={isHistoryOpen}
-        onClose={() => setIsHistoryOpen(false)}
-        onHistoryChange={(newCount) => setHistoryCount(newCount)}
-        onResumeReview={(folder) => {
-          setIsHistoryOpen(false);
-          void openReview(folder);
-        }}
-        onSelectClipForStudio={(clip, sessionClips) => {
-          setSelectedClip(clip);
-          setActiveClipList(sessionClips && sessionClips.length > 0 ? sessionClips : [clip]);
-          setViewMode('studio');
-        }}
-      />
+      {isHistoryOpen && (
+        <Suspense fallback={null}>
+          <HistoryModal
+            isOpen={isHistoryOpen}
+            onClose={() => setIsHistoryOpen(false)}
+            onHistoryChange={(newCount) => setHistoryCount(newCount)}
+            onResumeReview={(folder) => {
+              setIsHistoryOpen(false);
+              void openReview(folder);
+            }}
+            onSelectClipForStudio={(clip, sessionClips) => {
+              setSelectedClip(clip);
+              setActiveClipList(sessionClips && sessionClips.length > 0 ? sessionClips : [clip]);
+              setViewMode('studio');
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        config={config}
-        onConfigUpdated={(newConfig) => setConfig(newConfig)}
-      />
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            config={config}
+            onConfigUpdated={(newConfig) => setConfig(newConfig)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
