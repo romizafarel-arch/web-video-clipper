@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import { ChatWidget } from './ChatWidget';
 import { LazyVideo } from './LazyVideo';
+import { MenuSection } from './MenuSection';
+import { PromoSection } from './PromoSection';
+import { TourSection } from './TourSection';
 import './landing.css';
 
 // Where the CTAs lead. In the standalone landing build this is set via VITE_APP_URL (see .env.landing).
@@ -178,9 +181,10 @@ export const LandingPage: FC = () => {
           Reef Clipper
         </a>
         <div className="lp-nav-links lp-label" style={{ color: '#fff' }}>
-          <a href="#fitur">Fitur</a>
-          <a href="#cara-kerja">Cara kerja</a>
-          <a href="#mode">Mode</a>
+          <a href="#top">Beranda</a>
+          <a href="#harga">Paket</a>
+          <a href="#promo">Promo</a>
+          <a href="#studio">Tur</a>
           <a href="#faq">FAQ</a>
         </div>
         <a className="lp-btn lp-btn-primary" href={APP_HREF} style={{ height: 44 }}>
@@ -387,6 +391,12 @@ export const LandingPage: FC = () => {
           </div>
         </div>
 
+        <MenuSection />
+
+        <PromoSection />
+
+        <TourSection />
+
         {/* Engine modes (honest 2-mode comparison, no fabricated SaaS tiers) */}
         <section className="lp-section lp-pricing" id="mode">
           <div className="lp-glow" style={{ width: 700, height: 500, left: '50%', top: '40%', marginLeft: -350 }} />
@@ -447,13 +457,17 @@ export const LandingPage: FC = () => {
             <p className="lp-label">Navigasi</p>
             <a href="#fitur">Fitur</a>
             <a href="#cara-kerja">Cara kerja</a>
+            <a href="#harga">Paket &amp; harga</a>
+            <a href="#promo">Promo</a>
+            <a href="#studio">Tur Studio</a>
             <a href="#mode">Mode Engine</a>
             <a href="#faq">FAQ</a>
             <a href={APP_HREF}>Buka Studio</a>
           </div>
         </div>
-        <div className="lp-wrap lp-mono" style={{ display: 'flex', justifyContent: 'space-between', gap: 16, marginTop: 48, paddingTop: 24, borderTop: '1px solid var(--lp-border)', fontSize: 12, color: 'var(--lp-fg2)' }}>
+        <div className="lp-wrap lp-mono" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16, marginTop: 48, paddingTop: 24, borderTop: '1px solid var(--lp-border)', fontSize: 12, color: 'var(--lp-fg2)' }}>
           <span>© 2026 REEF CLIPPER</span>
+          <span>Website dibuat dengan bantuan AI</span>
           <span>STUDIO VIDEO CLIPPER</span>
         </div>
       </footer>

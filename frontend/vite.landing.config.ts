@@ -11,7 +11,9 @@ const outDir = path.resolve(frontendDir, 'dist-landing')
 const PUBLIC_FILES: string[] = [
   'favicon.svg',
   'apple-touch-icon.png',
+  'og-image.jpg',
   'videos/preview-9-16-podcast.mp4',
+  'videos/preview-9-16-dual.mp4',
   'videos/preview-9-16-gaming.mp4',
   'videos/preview-9-16-single.mp4',
   'videos/preview-16-9.mp4',

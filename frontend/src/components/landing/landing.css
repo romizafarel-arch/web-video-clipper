@@ -286,7 +286,33 @@ html:has(.lp-root) { scroll-behavior: smooth; background: #0a0a0f; }
 .lp-chat-form .lp-btn { height: 40px; padding: 0 18px; transition: transform 0.35s var(--lp-ease), opacity 0.2s; }
 .lp-chat-form .lp-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
+.lp-menu-note { margin: 32px 0 0; color: var(--lp-fg2); font-size: 17px; }
+.lp-menu-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 32px 0 28px; }
+button.lp-chip { cursor: pointer; color: var(--lp-fg); font-family: var(--lp-body); }
+.lp-menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
+.lp-menu-card { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
+.lp-menu-card.is-out { opacity: 0.5; }
+.lp-menu-img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; }
+.lp-menu-ph { display: grid; place-items: center; font-size: 22px; color: var(--lp-fg); background: linear-gradient(135deg, rgba(139, 92, 246, 0.35), rgba(34, 211, 238, 0.2)); }
+.lp-menu-name { margin: 0; font: 600 20px var(--lp-display); }
+.lp-menu-desc { margin: 0; flex: 1; color: var(--lp-fg2); font-size: 15px; }
+.lp-menu-price { margin: 0; font-size: 28px; }
+
+.lp-tour-intro { max-width: 64ch; margin: 24px 0 0; color: var(--lp-fg2); font-size: 17px; }
+.lp-tour-video { margin-top: 40px; overflow: hidden; }
+.lp-tour-video video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
+.lp-tour-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 24px; margin-top: 56px; }
+.lp-tour-shot { margin: 0; display: flex; flex-direction: column; gap: 16px; }
+.lp-tour-shot.is-wide { grid-column: 1 / -1; }
+.lp-tour-shot a { display: block; overflow: hidden; transition: border-color 0.2s; }
+.lp-tour-shot a:hover, .lp-tour-shot a:focus-visible { border-color: var(--lp-border-h); }
+.lp-tour-shot img { display: block; width: 100%; height: auto; }
+.lp-tour-shot figcaption { display: grid; gap: 6px; }
+.lp-tour-shot figcaption strong { font: 600 20px var(--lp-display); }
+.lp-tour-shot figcaption span:last-child { color: var(--lp-fg2); font-size: 15px; max-width: 60ch; }
+
 @media (max-width: 900px) {
+  .lp-tour-grid { grid-template-columns: 1fr; gap: 32px; }
   .lp-chat { right: 16px; bottom: 16px; }
   .lp-wrap { padding: 0 16px; }
   .lp-section { padding-block: 72px; }
