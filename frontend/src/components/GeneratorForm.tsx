@@ -490,6 +490,11 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                     <strong className="text-zinc-100">Sound:</strong> {activeCampaign.sound_note}
                   </span>
                 )}
+                {activeCampaign.forbidden_rules && (
+                  <span className="text-amber-300">
+                    <strong className="text-amber-200">Larangan:</strong> {activeCampaign.forbidden_rules}
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -599,12 +604,12 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                   {numClips} Klip
                 </Badge>
               </div>
-              <div className="min-h-[28px] flex items-center">
+              <div className="min-h-[44px] flex items-center">
                 <input
                   id="num-clips"
                   type="range"
                   min="1"
-                  max="5"
+                  max="10"
                   step="1"
                   value={numClips}
                   onChange={(e) => setNumClips(parseInt(e.target.value, 10))}
@@ -612,13 +617,18 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
                   className="w-full accent-violet-500 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 />
               </div>
-              <div className="flex justify-between text-xs font-semibold text-zinc-400 px-0.5 font-mono">
+              <div className="flex justify-between text-xs font-semibold text-zinc-400 px-0.5 font-mono" aria-hidden="true">
                 <span>1</span>
-                <span>2</span>
                 <span>3</span>
-                <span>4</span>
                 <span>5</span>
+                <span>8</span>
+                <span>10</span>
               </div>
+              {numClips > 5 && (
+                <p className="text-[11px] leading-snug text-zinc-300">
+                  Target &gt;5 klip butuh video cukup panjang dan waktu render lebih lama.
+                </p>
+              )}
             </div>
           </div>
 

@@ -103,6 +103,20 @@ class TestWebEndpointValidation(unittest.TestCase):
         resp = self.client.post("/api/generate", json={"url": "https://youtu.be/xyz", "num_clips": 15})
         self.assertEqual(resp.status_code, 400)
 
+    def test_resolve_job_timeout_scales_for_large_batches(self):
+        orig = web_app.cfg.JOB_TIMEOUT_SECONDS
+        try:
+            web_app.cfg.JOB_TIMEOUT_SECONDS = 1800.0
+            self.assertEqual(web_app._resolve_job_timeout(3), 1800.0)
+            self.assertEqual(web_app._resolve_job_timeout(6), 1800.0)
+            self.assertEqual(web_app._resolve_job_timeout(7), 2100.0)
+            self.assertEqual(web_app._resolve_job_timeout(10), 3000.0)
+
+            web_app.cfg.JOB_TIMEOUT_SECONDS = 5.0
+            self.assertEqual(web_app._resolve_job_timeout(10), 5.0)
+        finally:
+            web_app.cfg.JOB_TIMEOUT_SECONDS = orig
+
     def test_generate_validates_aspect_ratio(self):
         resp = self.client.post("/api/generate", json={"url": "https://youtu.be/xyz", "aspect_ratio": "21:9"})
         self.assertEqual(resp.status_code, 400)

@@ -1,6 +1,7 @@
 """Campaign Hub scoring and Smart Paste AI parser for Indonesian clipper platforms."""
 import base64
 import json
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -125,10 +126,10 @@ def _safe_pct(val: Any, default: float = 100.0) -> float:
         return default
 
 
-def _parse_deadline_hours_left(deadline_at: Any, now: datetime) -> Optional[float]:
-    if deadline_at is None:
+def _parse_iso_datetime(raw: Any, default_tz: Any = timezone.utc) -> Optional[datetime]:
+    if raw is None:
         return None
-    s = str(deadline_at).strip()
+    s = str(raw).strip()
     if not s:
         return None
     try:
@@ -139,12 +140,66 @@ def _parse_deadline_hours_left(deadline_at: Any, now: datetime) -> Optional[floa
         dt = datetime.fromisoformat(s)
     except ValueError:
         return None
-
-    ref_tz = now.tzinfo or timezone.utc
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=ref_tz)
+        dt = dt.replace(tzinfo=default_tz)
+    return dt
+
+
+def _parse_deadline_hours_left(deadline_at: Any, now: datetime) -> Optional[float]:
+    ref_tz = now.tzinfo or timezone.utc
+    dt = _parse_iso_datetime(deadline_at, default_tz=ref_tz)
+    if dt is None:
+        return None
     now_aware = now if now.tzinfo is not None else now.replace(tzinfo=ref_tz)
     return (dt - now_aware).total_seconds() / 3600.0
+
+
+def compute_budget_burn_metrics(
+    campaign: Dict[str, Any],
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Compute budget burn rate (%/hr), estimated hours to empty, and views needed to hit cap."""
+    data = campaign if isinstance(campaign, dict) else {}
+    ref_now = now or datetime.now(timezone.utc)
+    ref_tz = ref_now.tzinfo or timezone.utc
+
+    cpm = parse_idr_int(data.get("cpm_idr"), default=0)
+    cap = parse_idr_int(data.get("per_clip_cap_idr"), default=0)
+    views_to_cap: Optional[int] = int(math.ceil((cap / cpm) * 1000.0)) if (cpm > 0 and cap > 0) else None
+
+    raw_pct = data.get("remaining_budget_pct")
+    raw_known = data.get("budget_pct_known")
+    budget_known = (
+        (raw_pct is not None and str(raw_pct).strip() != "")
+        if raw_known is None
+        else bool(raw_known)
+    )
+    pct = _safe_pct(raw_pct, default=100.0) if budget_known else None
+
+    raw_prev_pct = data.get("prev_budget_pct")
+    prev_dt = _parse_iso_datetime(data.get("prev_budget_at"), default_tz=ref_tz)
+    curr_dt = _parse_iso_datetime(data.get("updated_at"), default_tz=ref_tz) or ref_now
+
+    burn_rate_pct_per_hour: Optional[float] = None
+    estimated_hours_to_empty: Optional[float] = None
+
+    if budget_known and pct is not None and raw_prev_pct is not None and str(raw_prev_pct).strip() != "" and prev_dt is not None:
+        prev_pct = _safe_pct(raw_prev_pct, default=pct)
+        elapsed_hours = (curr_dt - prev_dt).total_seconds() / 3600.0
+        if elapsed_hours >= 0.25:
+            delta = prev_pct - pct
+            if delta > 0:
+                burn_rate_pct_per_hour = round(delta / elapsed_hours, 2)
+                if burn_rate_pct_per_hour > 0:
+                    estimated_hours_to_empty = round(max(0.0, pct) / burn_rate_pct_per_hour, 1)
+            else:
+                burn_rate_pct_per_hour = 0.0
+
+    return {
+        "burn_rate_pct_per_hour": burn_rate_pct_per_hour,
+        "estimated_hours_to_empty": estimated_hours_to_empty,
+        "views_to_cap": views_to_cap,
+    }
 
 
 def normalize_hashtags(raw: Any) -> List[str]:
@@ -170,19 +225,48 @@ def normalize_hashtags(raw: Any) -> List[str]:
     return result
 
 
-def sanitize_http_url(raw_url: Any, fallback_text: str = "") -> str:
+_DISCORD_HOSTS = ("discord.gg", "discord.com", "discordapp.com")
+_VOD_HOSTS = ("youtube.com", "youtu.be", "drive.google.com", "twitch.tv", "kick.com")
+
+
+def is_discord_url(url: Any) -> bool:
+    try:
+        host = urlparse(str(url or "").strip()).netloc.split(":")[0].lower()
+    except ValueError:
+        return False
+    return any(host == d or host.endswith(f".{d}") for d in _DISCORD_HOSTS)
+
+
+def extract_discord_url(text: str) -> str:
+    if not text:
+        return ""
+    for m in re.finditer(r"https?://[^\s<>\"')\]]+", text):
+        candidate = m.group(0).rstrip(".,;)")
+        if is_discord_url(candidate):
+            return sanitize_http_url(candidate)
+    return ""
+
+
+def compute_brief_readiness(campaign: Dict[str, Any]) -> str:
+    source_url = str((campaign or {}).get("source_url") or "").strip()
+    return "ready" if source_url else "needs_brief"
+
+
+def sanitize_http_url(raw_url: Any, fallback_text: str = "", exclude_discord: bool = False) -> str:
     candidate = str(raw_url or "").strip()
     if candidate:
         try:
             parsed = urlparse(candidate)
             if parsed.scheme in ("http", "https") and parsed.netloc:
-                return candidate
+                if not (exclude_discord and is_discord_url(candidate)):
+                    return candidate
         except ValueError:
             pass
     if fallback_text:
-        m = re.search(r"https?://[^\s<>\"')\]]+", fallback_text)
-        if m:
+        for m in re.finditer(r"https?://[^\s<>\"')\]]+", fallback_text):
             url = m.group(0).rstrip(".,;)")
+            if exclude_discord and is_discord_url(url):
+                continue
             try:
                 parsed = urlparse(url)
                 if parsed.scheme in ("http", "https") and parsed.netloc:
@@ -287,10 +371,28 @@ def calculate_profitability_score(
     else:
         window_pts = 0.0
 
+    burn_metrics = compute_budget_burn_metrics(data, now=ref_now)
+    est_empty = burn_metrics["estimated_hours_to_empty"]
+    burn_rate = burn_metrics["burn_rate_pct_per_hour"]
+
     score = int(round(cpm_pts + budget_pts + comp_pts + cap_pts + window_pts))
     score = max(0, min(100, score))
 
     kill_triggered = False
+    if est_empty is not None and burn_rate is not None and burn_rate > 0:
+        if est_empty < 6.0 and pct > 0.0:
+            score = min(score, 30)
+            kill_triggered = True
+            reasons.insert(
+                0,
+                f"Burn rate kencang ({burn_rate:g}%/jam): budget diprediksi habis dalam ~{est_empty:.1f} jam.",
+            )
+        elif est_empty < 18.0 and pct > 0.0:
+            score = max(0, score - 8)
+            reasons.append(
+                f"Burn rate cepat ({burn_rate:g}%/jam): estimasi budget habis ~{est_empty:.1f} jam (-8 poin)."
+            )
+
     if cpm <= 0:
         score = min(score, 35)
 
@@ -318,6 +420,9 @@ def calculate_profitability_score(
         "profit_score": score,
         "profit_tier": tier,
         "score_reasons": reasons,
+        "burn_rate_pct_per_hour": burn_metrics["burn_rate_pct_per_hour"],
+        "estimated_hours_to_empty": burn_metrics["estimated_hours_to_empty"],
+        "views_to_cap": burn_metrics["views_to_cap"],
     }
 
 
@@ -407,7 +512,9 @@ Kembalikan objek JSON dengan key persis berikut:
   "platform": "motion_klip | ternakklip | ayoklip | konten_com | clippo | catrova | discord | lainnya",
   "title": "judul campaign singkat dan jelas",
   "creator_name": "nama kreator/brand/podcast",
-  "source_url": "URL lengkap video sumber YouTube/Drive jika ada, atau string kosong",
+  "source_url": "URL lengkap video sumber YouTube/Drive/Twitch/Kick jika ada (JANGAN isi link Discord), atau string kosong",
+  "discord_url": "URL invite atau channel Discord (discord.gg/... atau discord.com/channels/...) jika ada, atau string kosong",
+  "campaign_url": "URL halaman web detail campaign (non-VOD, non-Discord) jika ada, atau string kosong",
   "cpm_idr": 0,
   "total_budget_idr": 0,
   "remaining_budget_pct": null,
@@ -493,7 +600,17 @@ def parse_campaign_brief(
         "platform": final_platform,
         "title": str(extracted.get("title") or "").strip() or "Campaign Tanpa Judul",
         "creator_name": str(extracted.get("creator_name") or "").strip(),
-        "source_url": sanitize_http_url(extracted.get("source_url"), fallback_text=clean_text),
+        "source_url": sanitize_http_url(
+            extracted.get("source_url"),
+            fallback_text=clean_text,
+            exclude_discord=True,
+        ),
+        "discord_url": sanitize_http_url(
+            extracted.get("discord_url"),
+            fallback_text="",
+        )
+        or extract_discord_url(clean_text),
+        "campaign_url": sanitize_http_url(extracted.get("campaign_url")),
         "cpm_idr": parse_idr_int(extracted.get("cpm_idr"), default=0),
         "total_budget_idr": total_budget,
         "remaining_budget_pct": remaining_pct,

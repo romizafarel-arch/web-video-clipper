@@ -324,3 +324,66 @@ def test_web_app_audit_bgm_and_publish_draft_endpoints(tmp_path: Path, monkeypat
         json={"session_folder": "../outside", "clip_index": 1, "bgm_filename": "x.mp3"},
     )
     assert bad_res.status_code == 400
+
+
+def test_visual_watermark_brief_audit(tmp_path: Path):
+    clip = _make_clean_vertical_clip(tmp_path / "wm_check.mp4", duration=8.0)
+    seen_bytes: list[bytes] = []
+
+    def fake_visual_fail(_prompt: str, img_bytes: bytes, mime: str) -> str:
+        seen_bytes.append(img_bytes)
+        assert mime == "image/png"
+        assert img_bytes.startswith(b"\x89PNG")
+        return json.dumps({
+            "status": "fail",
+            "detail": "Watermark logo brand tidak terlihat di frame.",
+        })
+
+    campaign_wm = {
+        "title": "Campaign Wajib Watermark",
+        "forbidden_rules": "Wajib cantumkan watermark logo brand di pojok kanan atas.",
+        "required_hashtags": ["#brand"],
+    }
+    res_fail = audit_clip_for_publish(
+        video_path=clip,
+        campaign=campaign_wm,
+        caption="Test",
+        hashtags=["#brand"],
+        run_ai=True,
+        llm_callable=lambda _p: json.dumps({
+            "hook_score": 80,
+            "hook_verdict": "kuat",
+            "hook_feedback": "Bagus.",
+            "brief_compliance": "patuh",
+            "brief_notes": [],
+            "caption_suggestions": [],
+        }),
+        visual_llm_callable=fake_visual_fail,
+    )
+    assert len(seen_bytes) == 1
+    visual_checks = [c for c in res_fail["checks"] if c["id"] == "visual_brief"]
+    assert len(visual_checks) == 1
+    assert visual_checks[0]["status"] == "fail"
+    assert res_fail["readiness"] == "blocked"
+
+    # When visual check passes, readiness is ready
+    res_pass = audit_clip_for_publish(
+        video_path=clip,
+        campaign=campaign_wm,
+        caption="Test",
+        hashtags=["#brand"],
+        run_ai=True,
+        llm_callable=lambda _p: json.dumps({
+            "hook_score": 80,
+            "hook_verdict": "kuat",
+            "hook_feedback": "Bagus.",
+            "brief_compliance": "patuh",
+            "brief_notes": [],
+            "caption_suggestions": [],
+        }),
+        visual_llm_callable=lambda _p, _b, _m: json.dumps({
+            "status": "pass",
+            "detail": "Watermark terlihat jelas di pojok atas.",
+        }),
+    )
+    assert res_pass["readiness"] == "ready"

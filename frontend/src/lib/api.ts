@@ -5,10 +5,14 @@ import type {
   AuditClipResponse,
   BgmTrack,
   Campaign,
+  CampaignEnrichPayload,
+  CampaignEnrichResponse,
   CampaignInput,
   CampaignParsePayload,
   CampaignParseResponse,
   CampaignPlatform,
+  CampaignSubmission,
+  CampaignSubmissionInput,
   CampaignSyncLoginResponse,
   CampaignSyncResult,
   CampaignSyncStatusResponse,
@@ -29,6 +33,8 @@ import type {
   PublishPlatform,
   PublishTikTokDraftPayload,
   PublishTikTokDraftResponse,
+  PublishYouTubePayload,
+  PublishYouTubeResponse,
   QrTransferPayload,
   QrTransferResponse,
   RenderSessionPayload,
@@ -36,6 +42,7 @@ import type {
   SocialAccount,
   TikTokAuthStartResponse,
   TunnelStatus,
+  YouTubeAuthStartResponse,
 } from '../types';
 
 export async function fetchConfig(): Promise<AppConfig> {
@@ -434,6 +441,132 @@ export async function runCampaignSync(payload: {
   return data as CampaignSyncResult;
 }
 
+export async function enrichCampaignBrief(
+  campaignId: string,
+  payload: CampaignEnrichPayload
+): Promise<CampaignEnrichResponse> {
+  const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/enrich-brief`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal melengkapi brief campaign.');
+  }
+  return data as CampaignEnrichResponse;
+}
+
+export async function fetchCampaignSubmissions(
+  campaignId: string
+): Promise<{ submissions: CampaignSubmission[]; total: number; campaign: Campaign }> {
+  const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/submissions`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat log submission campaign.');
+  }
+  return {
+    submissions: Array.isArray(data.submissions) ? (data.submissions as CampaignSubmission[]) : [],
+    total: typeof data.total === 'number' ? data.total : 0,
+    campaign: data.campaign as Campaign,
+  };
+}
+
+export async function createCampaignSubmission(
+  campaignId: string,
+  payload: CampaignSubmissionInput
+): Promise<{ submission: CampaignSubmission; campaign: Campaign | null }> {
+  const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/submissions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mencatat submission klip.');
+  }
+  return {
+    submission: data.submission as CampaignSubmission,
+    campaign: (data.campaign as Campaign | null) ?? null,
+  };
+}
+
+export async function updateCampaignSubmission(
+  submissionId: string,
+  patch: Partial<CampaignSubmissionInput>
+): Promise<{ submission: CampaignSubmission; campaign: Campaign | null }> {
+  const res = await fetch(`/api/submissions/${encodeURIComponent(submissionId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memperbarui submission klip.');
+  }
+  return {
+    submission: data.submission as CampaignSubmission,
+    campaign: (data.campaign as Campaign | null) ?? null,
+  };
+}
+
+export async function deleteCampaignSubmission(
+  submissionId: string
+): Promise<{ success: boolean; deleted_id: string; campaign: Campaign | null }> {
+  const res = await fetch(`/api/submissions/${encodeURIComponent(submissionId)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menghapus submission klip.');
+  }
+  return {
+    success: Boolean(data.success),
+    deleted_id: String(data.deleted_id || submissionId),
+    campaign: (data.campaign as Campaign | null) ?? null,
+  };
+}
+
+export function buildDiscordLinks(rawUrl: string): {
+  webUrl: string;
+  appUrl: string | null;
+  isChannelUrl: boolean;
+} {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { webUrl: '', appUrl: null, isChannelUrl: false };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (host === 'discord.gg' && parts[0]) {
+      return {
+        webUrl: trimmed,
+        appUrl: `discord://-/invite/${parts[0]}`,
+        isChannelUrl: false,
+      };
+    }
+    if ((host.endsWith('discord.com') || host.endsWith('discordapp.com')) && parts[0] === 'channels' && parts.length >= 3) {
+      return {
+        webUrl: trimmed,
+        appUrl: `discord://discord.com${parsed.pathname}`,
+        isChannelUrl: true,
+      };
+    }
+    if ((host.endsWith('discord.com') || host.endsWith('discordapp.com')) && parts[0] === 'invite' && parts[1]) {
+      return {
+        webUrl: trimmed,
+        appUrl: `discord://-/invite/${parts[1]}`,
+        isChannelUrl: false,
+      };
+    }
+  } catch {
+    // Fall back to raw web URL when URL parsing fails.
+  }
+  return { webUrl: trimmed, appUrl: null, isChannelUrl: false };
+}
+
 export async function auditClip(payload: AuditClipPayload): Promise<AuditClipResponse> {
   const res = await fetch('/api/clips/audit', {
     method: 'POST',
@@ -609,7 +742,18 @@ export async function refreshSocialAccountToken(accountId: string): Promise<{ ac
   });
   const data = await res.json();
   if (!res.ok || data.error) {
-    throw new Error(data.error || 'Gagal memperbarui token akun TikTok.');
+    throw new Error(data.error || 'Gagal memperbarui token akun media sosial.');
+  }
+  return data as { account: SocialAccount };
+}
+
+export async function syncSocialAccountProfile(accountId: string): Promise<{ account: SocialAccount }> {
+  const res = await fetch(`/api/social/accounts/${encodeURIComponent(accountId)}/sync`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal menyinkronkan profil media sosial.');
   }
   return data as { account: SocialAccount };
 }
@@ -632,6 +776,23 @@ export async function startTikTokOAuth(payload?: {
   return data as TikTokAuthStartResponse;
 }
 
+export async function startYouTubeOAuth(payload?: {
+  redirect_uri?: string;
+  label?: string;
+  niche?: string;
+}): Promise<YouTubeAuthStartResponse> {
+  const res = await fetch('/api/social/youtube/auth-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membuat tautan otorisasi YouTube.');
+  }
+  return data as YouTubeAuthStartResponse;
+}
+
 export async function publishTikTokDraft(
   payload: PublishTikTokDraftPayload
 ): Promise<PublishTikTokDraftResponse> {
@@ -645,6 +806,33 @@ export async function publishTikTokDraft(
     throw new Error(data.error || 'Gagal mengirim klip ke TikTok Draft.');
   }
   return data as PublishTikTokDraftResponse;
+}
+
+export async function publishYouTubeShort(
+  payload: PublishYouTubePayload
+): Promise<PublishYouTubeResponse> {
+  const res = await fetch('/api/publish/youtube', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal mengunggah klip ke YouTube Shorts.');
+  }
+  return data as PublishYouTubeResponse;
+}
+
+export async function fetchPublishRecords(
+  sessionFolder?: string
+): Promise<{ records: PublishDraft[]; total: number }> {
+  const qs = sessionFolder ? `?session_folder=${encodeURIComponent(sessionFolder)}` : '';
+  const res = await fetch(`/api/publish-records${qs}`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat riwayat status publish.');
+  }
+  return data as { records: PublishDraft[]; total: number };
 }
 
 export async function createQrTransfer(payload: QrTransferPayload): Promise<QrTransferResponse> {

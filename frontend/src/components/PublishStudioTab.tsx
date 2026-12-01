@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type FC, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Globe,
   Hash,
   Music,
@@ -16,6 +18,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  Video,
   Volume2,
   X,
   XCircle,
@@ -30,11 +33,14 @@ import type {
   EditableClip,
   PublishPlatform,
   PublishTikTokDraftResponse,
+  PublishYouTubeResponse,
   QrTransferResponse,
   SocialAccount,
+  YouTubePrivacyStatus,
 } from '../types';
 import {
   auditClip,
+  createCampaignSubmission,
   createQrTransfer,
   deleteBgmTrack,
   fetchBgmTracks,
@@ -43,6 +49,7 @@ import {
   fetchSocialAccounts,
   mixClipBgm,
   publishTikTokDraft,
+  publishYouTubeShort,
   savePublishDraft,
   uploadBgmTrack,
 } from '../lib/api';
@@ -53,7 +60,7 @@ const TIKTOK_MAX_LIMIT = 2200;
 const LABEL = 'font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-slate-400';
 const PANEL = 'rounded-xl border border-white/10 bg-[#12121A] p-3.5';
 const FIELD =
-  'w-full min-h-[44px] rounded-xl border border-white/10 bg-[#060609] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-violet-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400';
+  'w-full min-h-[44px] rounded-xl border border-white/10 bg-[#060609] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400';
 const SECONDARY_BTN =
   'inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -134,9 +141,13 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
   const [copiedPack, setCopiedPack] = useState<boolean>(false);
 
   const [tiktokAccounts, setTiktokAccounts] = useState<SocialAccount[]>([]);
+  const [youtubeAccounts, setYoutubeAccounts] = useState<SocialAccount[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [youtubePrivacy, setYoutubePrivacy] = useState<YouTubePrivacyStatus>('private');
   const [isPublishingTikTok, setIsPublishingTikTok] = useState<boolean>(false);
+  const [isPublishingYouTube, setIsPublishingYouTube] = useState<boolean>(false);
   const [publishResult, setPublishResult] = useState<PublishTikTokDraftResponse | null>(null);
+  const [youtubeResult, setYoutubeResult] = useState<PublishYouTubeResponse | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [lastRemotePublishId, setLastRemotePublishId] = useState<string | null>(null);
 
@@ -145,6 +156,10 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
   const [qrTransfer, setQrTransfer] = useState<QrTransferResponse | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
   const [copiedQrUrl, setCopiedQrUrl] = useState<boolean>(false);
+
+  const [submittedPostUrl, setSubmittedPostUrl] = useState<string>('');
+  const [isLoggingSubmission, setIsLoggingSubmission] = useState<boolean>(false);
+  const [loggedSubmissionOk, setLoggedSubmissionOk] = useState<boolean>(false);
 
   const bgmFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -172,12 +187,15 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
           setBgmError(err instanceof Error ? err.message : 'Gagal memuat BGM lokal.');
           return { tracks: [] as BgmTrack[], total: 0 };
         }),
-        fetchSocialAccounts('tiktok').catch(() => ({ accounts: [] as SocialAccount[], total: 0 })),
+        fetchSocialAccounts().catch(() => ({ accounts: [] as SocialAccount[], total: 0 })),
       ]);
 
       setCampaigns(campRes.campaigns);
       setBgmTracks(bgmRes.tracks);
-      setTiktokAccounts(socialRes.accounts);
+      const ttList = socialRes.accounts.filter((a) => a.platform === 'tiktok');
+      const ytList = socialRes.accounts.filter((a) => a.platform === 'youtube');
+      setTiktokAccounts(ttList);
+      setYoutubeAccounts(ytList);
 
       const d = draftRes.draft;
       const resolvedCampId = d.campaign_id || draftRes.campaign?.id || activeCampaignId;
@@ -189,8 +207,10 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
       setBgmVolume(typeof d.bgm_volume === 'number' && Number.isFinite(d.bgm_volume) ? d.bgm_volume : 0.15);
       setLastRemotePublishId(d.remote_publish_id || null);
 
-      const defaultAcc = socialRes.accounts.find((a) => a.is_default) || socialRes.accounts[0];
-      setSelectedAccountId(d.account_id || defaultAcc?.id || '');
+      const activePlatformAccs = platform === 'youtube' ? ytList : ttList;
+      const defaultAcc = activePlatformAccs.find((a) => a.is_default) || activePlatformAccs[0];
+      const matchedSavedAcc = d.account_id && activePlatformAccs.some((a) => a.id === d.account_id) ? d.account_id : '';
+      setSelectedAccountId(matchedSavedAcc || defaultAcc?.id || '');
 
       if (d.audit_result && typeof d.audit_result.readiness === 'string' && Array.isArray(d.audit_result.checks)) {
         setAudit(d.audit_result as ClipAuditResult);
@@ -430,6 +450,33 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
       toast.error(msg);
     } finally {
       setIsPublishingTikTok(false);
+    }
+  };
+
+  const handlePublishYouTubeShort = async () => {
+    setIsPublishingYouTube(true);
+    setPublishError(null);
+    setYoutubeResult(null);
+    try {
+      const res = await publishYouTubeShort({
+        session_folder: clip.session_folder,
+        clip_index: clip.clip_index,
+        account_id: selectedAccountId || null,
+        campaign_id: selectedCampaignId || null,
+        title: clipTitle,
+        caption,
+        hashtags,
+        privacy_status: youtubePrivacy,
+      });
+      setYoutubeResult(res);
+      setLastRemotePublishId(res.video_id);
+      toast.success(res.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengunggah klip ke YouTube Shorts.';
+      setPublishError(msg);
+      toast.error(msg);
+    } finally {
+      setIsPublishingYouTube(false);
     }
   };
 
@@ -914,7 +961,97 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
         )}
       </section>
 
-      <section className={`${PANEL} space-y-4`} aria-label="Kirim ke TikTok Draft dan Transfer ke HP">
+      <section className={`${PANEL} space-y-4`} aria-label="Upload ke Sosmed dan Transfer ke HP">
+        {platform === 'youtube' ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Video className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                <span className={LABEL}>Upload ke YouTube Shorts</span>
+              </div>
+              {lastRemotePublishId && (
+                <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                  TERUNGGAH
+                </span>
+              )}
+            </div>
+
+            {youtubeAccounts.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-white/15 bg-[#060609] p-3 text-xs text-slate-300">
+                Belum ada channel YouTube terhubung. Sambungkan di kanvas 04 Profil atau Pengaturan &gt; Akun Medsos.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label htmlFor="publish-yt-account" className="text-[11px] font-semibold text-slate-300 block">
+                      Channel YouTube Tujuan
+                    </label>
+                    <select
+                      id="publish-yt-account"
+                      value={selectedAccountId}
+                      onChange={(e) => setSelectedAccountId(e.target.value)}
+                      className={FIELD}
+                    >
+                      {youtubeAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.label} ({acc.username}){acc.is_default ? ' [Default]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="publish-yt-privacy" className="text-[11px] font-semibold text-slate-300 block">
+                      Privasi Video
+                    </label>
+                    <select
+                      id="publish-yt-privacy"
+                      value={youtubePrivacy}
+                      onChange={(e) => setYoutubePrivacy(e.target.value as YouTubePrivacyStatus)}
+                      className={FIELD}
+                    >
+                      <option value="private">Private (Aman untuk review)</option>
+                      <option value="unlisted">Unlisted (Via link)</option>
+                      <option value="public">Public (Langsung tayang)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handlePublishYouTubeShort()}
+                  disabled={isPublishingYouTube}
+                  className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white transition-colors hover:bg-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Video className="h-4 w-4" aria-hidden="true" />
+                  <span>{isPublishingYouTube ? 'Mengunggah ke YouTube Shorts...' : 'Upload ke YouTube Shorts'}</span>
+                </button>
+
+                {publishError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200" role="alert">
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+                    <span>{publishError}</span>
+                  </div>
+                )}
+
+                {youtubeResult && (
+                  <div className="space-y-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-100" role="status">
+                    <p className="font-semibold text-emerald-300">{youtubeResult.message}</p>
+                    <a
+                      href={youtubeResult.watch_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 font-mono text-[11px] text-cyan-300 hover:underline break-all"
+                    >
+                      <span>{youtubeResult.watch_url}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -930,7 +1067,7 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
 
           {tiktokAccounts.length === 0 ? (
             <div className="rounded-lg border border-dashed border-white/15 bg-[#060609] p-3 text-xs text-slate-300">
-              Belum ada akun TikTok terhubung. Buka menu Pengaturan lalu pilih tab Akun Medsos untuk menyambungkan akun TikTok Sandbox atau Creator.
+              Belum ada akun TikTok terhubung. Buka kanvas 04 Profil atau Pengaturan &gt; Akun Medsos untuk menyambungkan akun TikTok Sandbox atau Creator.
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -980,6 +1117,7 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
             </div>
           )}
         </div>
+        )}
 
         <div className="space-y-3 border-t border-white/10 pt-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -987,9 +1125,10 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
               <QrCode className="h-4 w-4 text-cyan-400" aria-hidden="true" />
               <span className={LABEL}>QR Transfer ke HP (Reels & Fallback)</span>
             </div>
-            <div className="inline-flex rounded-lg border border-white/10 bg-[#060609] p-0.5">
+            <div role="group" aria-label="Mode QR transfer" className="inline-flex rounded-lg border border-white/10 bg-[#060609] p-0.5">
               <button
                 type="button"
+                aria-pressed={qrUseTunnel}
                 onClick={() => setQrUseTunnel(true)}
                 className={`min-h-[44px] rounded-md px-3 text-[11px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   qrUseTunnel ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
@@ -999,6 +1138,7 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
               </button>
               <button
                 type="button"
+                aria-pressed={!qrUseTunnel}
                 onClick={() => setQrUseTunnel(false)}
                 className={`min-h-[44px] rounded-md px-3 text-[11px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   !qrUseTunnel ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
@@ -1037,6 +1177,8 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
                   <img
                     src={qrTransfer.qr_data_uri}
                     alt="QR Code transfer klip ke ponsel"
+                    width={160}
+                    height={160}
                     className="h-40 w-40 block"
                   />
                 </div>
@@ -1079,6 +1221,67 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
           )}
         </div>
       </section>
+
+      {selectedCampaignId && (
+        <section className={`${PANEL} space-y-2.5`} aria-label="Catat link postingan ke campaign">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <span className={LABEL}>Catat Link Post ke Campaign</span>
+            </div>
+            {loggedSubmissionOk && (
+              <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                TERCATAT
+              </span>
+            )}
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="url"
+              aria-label="URL postingan TikTok, Reels, atau Shorts"
+              value={submittedPostUrl}
+              onChange={(e) => {
+                setSubmittedPostUrl(e.target.value);
+                setLoggedSubmissionOk(false);
+              }}
+              placeholder="Tempel link video yang sudah diposting (opsional)..."
+              className={`${FIELD} min-w-0 flex-1`}
+            />
+            <button
+              type="button"
+              disabled={isLoggingSubmission}
+              onClick={async () => {
+                setIsLoggingSubmission(true);
+                try {
+                  const trimmedUrl = submittedPostUrl.trim();
+                  const normalizedUrl =
+                    trimmedUrl && !/^https?:\/\//i.test(trimmedUrl) && /^[a-z0-9.-]+\.[a-z]{2,}\//i.test(trimmedUrl)
+                      ? `https://${trimmedUrl}`
+                      : trimmedUrl;
+                  await createCampaignSubmission(selectedCampaignId, {
+                    platform,
+                    post_url: normalizedUrl,
+                    clip_title: clipTitle,
+                    views_count: 0,
+                    payout_status: 'pending',
+                  });
+                  setLoggedSubmissionOk(true);
+                  setSubmittedPostUrl('');
+                  toast.success('Postingan dicatat ke Log Klip campaign.');
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : 'Gagal mencatat ke campaign.');
+                } finally {
+                  setIsLoggingSubmission(false);
+                }
+              }}
+              className={`${SECONDARY_BTN} shrink-0`}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <span>{isLoggingSubmission ? 'Mencatat...' : 'Catat ke Campaign'}</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="flex flex-wrap gap-2" aria-label="Aksi draft dan salin publish pack">
         <button

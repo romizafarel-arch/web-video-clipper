@@ -4,14 +4,40 @@ import math
 import re
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from .campaign_engine import _extract_json_object
+from .campaign_engine import _call_gemini_multimodal, _extract_json_object
 from .local.llm import create_llm_callable
 
 DEAD_AIR_FAIL_SEC = 1.2
 DEAD_AIR_WARN_SEC = 0.6
+
+_VISUAL_BRIEF_RE = re.compile(
+    r"\b(watermark|logo|stiker|sticker|banner|overlay|teks\s*layar|wajib\s*cantumkan|wajib\s*tampil|credit|kredit)\b",
+    re.IGNORECASE,
+)
+
+_VISUAL_AUDIT_PROMPT = """Kamu adalah QA editor clipper TikTok/Reels.
+Periksa 1 frame video terlampir terhadap syarat visual/watermark pada brief campaign berikut.
+
+BRIEF VISUAL:
+- Nama campaign: {campaign_title}
+- Aturan/larangan: {forbidden_rules}
+- Ringkasan brief: {raw_brief}
+
+Kembalikan HANYA 1 objek JSON valid tanpa markdown fence:
+{{
+  "status": "pass | warn | fail",
+  "detail": "1 kalimat ringkas temuan visual pada frame (maks 140 karakter)"
+}}
+
+Aturan:
+- "pass": elemen wajib (misal watermark/logo/teks kredit) jelas terlihat atau tidak ada pelanggaran visual.
+- "warn": elemen visual tidak jelas/terpotong atau butuh cek manual.
+- "fail": jelas melanggar larangan visual atau watermark/logo wajib tidak terlihat sama sekali.
+"""
 
 _AUDIT_PROMPT = """Kamu adalah editor clipper TikTok/Reels Indonesia yang kritis dan jujur.
 Audit klip pendek ini sebelum diupload. Fokus pada angka nyata, retensi 3 detik pertama, dan kepatuhan brief.
@@ -397,6 +423,97 @@ def _compute_deterministic_score(checks: Sequence[Dict[str, str]]) -> int:
     return max(0, min(100, score))
 
 
+def _needs_visual_brief_check(campaign: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(campaign, dict):
+        return False
+    combined = f"{campaign.get('forbidden_rules') or ''} {campaign.get('raw_brief') or ''}".strip()
+    return bool(combined and _VISUAL_BRIEF_RE.search(combined))
+
+
+def _extract_mid_frame_png(video_path: str | Path, duration_sec: float) -> Optional[bytes]:
+    src = Path(video_path)
+    if not src.is_file():
+        return None
+    target_sec = max(0.0, min(max(0.0, float(duration_sec or 0.0) - 0.1), float(duration_sec or 0.0) * 0.5))
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{target_sec:.2f}",
+                "-i",
+                str(src),
+                "-frames:v",
+                "1",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0 or not tmp_path.is_file():
+            return None
+        data = tmp_path.read_bytes()
+        return data if data else None
+    except Exception:
+        return None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _run_visual_brief_audit(
+    video_path: str | Path,
+    duration_sec: float,
+    campaign: Dict[str, Any],
+    config: Optional[Dict[str, Any]] = None,
+    visual_llm_callable: Optional[Callable[[str, bytes, str], str]] = None,
+) -> Dict[str, str]:
+    fallback = {
+        "id": "visual_brief",
+        "label": "Cek visual & watermark",
+        "status": "warn",
+        "detail": "Brief menyebut syarat visual/watermark; cek manual di preview frame video.",
+    }
+    frame_bytes = _extract_mid_frame_png(video_path, duration_sec)
+    if not frame_bytes:
+        return fallback
+
+    prompt = _VISUAL_AUDIT_PROMPT.format(
+        campaign_title=campaign.get("title") or "(tanpa judul)",
+        forbidden_rules=campaign.get("forbidden_rules") or "-",
+        raw_brief=str(campaign.get("raw_brief") or "-")[:900],
+    )
+    try:
+        if visual_llm_callable is not None:
+            raw_reply = visual_llm_callable(prompt, frame_bytes, "image/png")
+        else:
+            raw_reply = _call_gemini_multimodal(prompt, frame_bytes, "image/png", config=config)
+        parsed = _extract_json_object(raw_reply)
+        status = str(parsed.get("status") or "warn").strip().lower()
+        if status not in {"pass", "warn", "fail"}:
+            status = "warn"
+        detail = str(parsed.get("detail") or "").strip() or fallback["detail"]
+        return {
+            "id": "visual_brief",
+            "label": "Cek visual & watermark",
+            "status": status,
+            "detail": detail[:180],
+        }
+    except Exception:
+        return fallback
+
+
 def audit_clip_for_publish(
     video_path: str | Path,
     vtt_path: Optional[str | Path] = None,
@@ -407,6 +524,7 @@ def audit_clip_for_publish(
     run_ai: bool = True,
     config: Optional[Dict[str, Any]] = None,
     llm_callable: Optional[Callable[[str], str]] = None,
+    visual_llm_callable: Optional[Callable[[str, bytes, str], str]] = None,
 ) -> Dict[str, Any]:
     """Run deterministic media checks plus optional LLM hook/brief review."""
     metadata = probe_video_metadata(video_path)
@@ -422,6 +540,17 @@ def audit_clip_for_publish(
     )
     checks = det["checks"]
     missing_hashtags = det["missing_hashtags"]
+
+    if run_ai and _needs_visual_brief_check(campaign):
+        checks.append(
+            _run_visual_brief_audit(
+                video_path=video_path,
+                duration_sec=float(metadata.get("duration_sec") or 0.0),
+                campaign=campaign or {},
+                config=config,
+                visual_llm_callable=visual_llm_callable,
+            )
+        )
 
     cues = parse_vtt_cues(vtt_path)
     first_3s_text = extract_first_3s_text(cues)

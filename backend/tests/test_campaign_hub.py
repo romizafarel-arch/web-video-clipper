@@ -457,3 +457,199 @@ def test_unknown_budget_neutral_score_and_dynamic_deadline_rescore(tmp_path: Pat
     assert items[1]["profit_tier"] == "red"
     assert items[1]["profit_score"] <= 20
     assert any("berakhir" in r.lower() for r in items[1]["score_reasons"])
+
+
+def test_campaign_brief_guides_highlights_and_publish_stats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from shorts_generator.highlights import get_highlights
+
+    prompts_seen: list[str] = []
+
+    def fake_llm(prompt: str) -> str:
+        prompts_seen.append(prompt)
+        if "Analyze this video transcript sample" in prompt:
+            return json.dumps({"content_type": "podcast", "density": "high"})
+        return json.dumps({
+            "highlights": [
+                {
+                    "title": "Terlalu Panjang Tapi Skor Tinggi",
+                    "start_time": 0.0,
+                    "end_time": 95.0,
+                    "score": 96,
+                    "hook_sentence": "Ini panjang banget",
+                    "virality_reason": "Skor tinggi tapi over duration",
+                },
+                {
+                    "title": "Pas Durasi Brief",
+                    "start_time": 100.0,
+                    "end_time": 145.0,
+                    "score": 82,
+                    "hook_sentence": "Hook pas",
+                    "virality_reason": "Masuk rentang 30-60 detik",
+                },
+            ]
+        })
+
+    transcript = {
+        "duration": 180.0,
+        "segments": [
+            {"start": 0.0, "end": 40.0, "text": "Segmen satu"},
+            {"start": 100.0, "end": 145.0, "text": "Segmen dua"},
+        ],
+    }
+    brief = {
+        "title": "Podcast Fintech",
+        "min_duration_sec": 30,
+        "max_duration_sec": 60,
+        "forbidden_rules": "Dilarang bahas judol",
+    }
+
+    res = get_highlights(transcript, num_clips=2, llm_fn=fake_llm, campaign_brief=brief)
+    hl = res["highlights"]
+    assert len(hl) == 2
+    # Compliant candidate is prioritized above non-compliant despite lower raw score
+    assert hl[0]["title"] == "Pas Durasi Brief"
+    assert "brief_duration_warning" not in hl[0]
+    assert hl[1]["title"] == "Terlalu Panjang Tapi Skor Tinggi"
+    assert "brief_duration_warning" in hl[1]
+    assert any("30 and 60 seconds" in p and "Dilarang bahas judol" in p for p in prompts_seen)
+
+    # Zero compliant candidates fallback still returns candidates with warnings
+    strict_res = get_highlights(
+        transcript,
+        num_clips=1,
+        llm_fn=fake_llm,
+        campaign_brief={"min_duration_sec": 10, "max_duration_sec": 20},
+    )
+    assert len(strict_res["highlights"]) == 2
+    assert all("brief_duration_warning" in h for h in strict_res["highlights"])
+
+    # publish_stats aggregation on GET /api/campaigns
+    db_file = tmp_path / "stats.db"
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", db_file)
+    camp = clipper_store.upsert_campaign(
+        {"platform": "motion_klip", "title": "Campaign Tracked", "cpm_idr": 5000, "remaining_budget_pct": 80},
+        db_path=db_file,
+    )
+    clipper_store.upsert_publish_record(
+        {"session_folder": "sess_1", "clip_index": 1, "platform": "tiktok", "campaign_id": camp["id"], "publish_status": "draft"},
+        db_path=db_file,
+    )
+    clipper_store.upsert_publish_record(
+        {"session_folder": "sess_1", "clip_index": 2, "platform": "instagram", "campaign_id": camp["id"], "publish_status": "published"},
+        db_path=db_file,
+    )
+
+    web_app.app.config["TESTING"] = True
+    client = web_app.app.test_client()
+    resp = client.get("/api/campaigns")
+    assert resp.status_code == 200
+    fetched = resp.get_json()["campaigns"][0]
+    assert fetched["publish_stats"] == {"total": 2, "draft": 1, "queued": 0, "published": 1, "failed": 0}
+
+
+def test_burn_rate_snapshot_and_kill_switch(tmp_path: Path):
+    db_file = tmp_path / "burn.db"
+    created = clipper_store.upsert_campaign(
+        {
+            "platform": "motion_klip",
+            "external_id": "burn-01",
+            "title": "High Burn Campaign",
+            "cpm_idr": 6000,
+            "per_clip_cap_idr": 300_000,
+            "remaining_budget_pct": 80.0,
+            "budget_pct_known": True,
+            "competitor_count": 12,
+        },
+        db_path=db_file,
+    )
+    assert created["prev_budget_pct"] is None
+
+    # Update remaining_budget_pct -> shifts old 80% into prev_budget_pct
+    updated = clipper_store.update_campaign(
+        created["id"],
+        {"remaining_budget_pct": 40.0},
+        db_path=db_file,
+    )
+    assert updated is not None
+    assert updated["prev_budget_pct"] == 80.0
+    assert updated["prev_budget_at"] is not None
+
+    # Immediate update (< 15 min) must NOT trigger noisy burn rate
+    immediate_score = calculate_profitability_score(updated)
+    assert immediate_score["burn_rate_pct_per_hour"] is None
+    assert immediate_score["views_to_cap"] == 50_000
+
+    # Simulate 2 hours elapsed: 80% -> 40% = 20%/hr -> 2.0h left -> red kill-switch
+    two_hours_ago = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    fast_burn = calculate_profitability_score({
+        **updated,
+        "prev_budget_at": two_hours_ago,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    assert fast_burn["burn_rate_pct_per_hour"] == pytest.approx(20.0, abs=0.2)
+    assert fast_burn["estimated_hours_to_empty"] == pytest.approx(2.0, abs=0.2)
+    assert fast_burn["profit_tier"] == "red"
+    assert fast_burn["profit_score"] <= 30
+    assert any("burn rate" in r.lower() for r in fast_burn["score_reasons"])
+
+
+def test_campaign_submissions_crud_roi_and_cascade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "submissions.db"
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", db_file)
+
+    camp = clipper_store.upsert_campaign(
+        {
+            "platform": "ternakklip",
+            "title": "Podcast Tech ROI",
+            "cpm_idr": 5000,
+            "per_clip_cap_idr": 200_000,
+            "remaining_budget_pct": 90.0,
+        },
+        db_path=db_file,
+    )
+
+    web_app.app.config["TESTING"] = True
+    client = web_app.app.test_client()
+
+    # Invalid URL rejected
+    bad_url = client.post(
+        f"/api/campaigns/{camp['id']}/submissions",
+        json={"platform": "tiktok", "post_url": "ftp://invalid.test/video"},
+    )
+    assert bad_url.status_code == 400
+
+    # Create submission with 30,000 views -> 30 * 5000 = Rp 150.000
+    created_res = client.post(
+        f"/api/campaigns/{camp['id']}/submissions",
+        json={
+            "platform": "tiktok",
+            "post_url": "https://www.tiktok.com/@rom/video/123",
+            "clip_title": "Hook #1",
+            "views_count": 30_000,
+        },
+    )
+    assert created_res.status_code == 201
+    sub = created_res.get_json()["submission"]
+    assert sub["payout_idr"] == 150_000
+    assert created_res.get_json()["campaign"]["submission_stats"]["estimated_payout_idr"] == 150_000
+
+    # Update views to 60,000 -> capped at per_clip_cap_idr (Rp 200.000) & mark paid
+    upd_res = client.put(
+        f"/api/submissions/{sub['id']}",
+        json={"views_count": 60_000, "payout_status": "paid"},
+    )
+    assert upd_res.status_code == 200
+    upd_body = upd_res.get_json()
+    assert upd_body["submission"]["payout_idr"] == 200_000
+    assert upd_body["campaign"]["submission_stats"]["paid_idr"] == 200_000
+    assert upd_body["campaign"]["submission_stats"]["total_views"] == 60_000
+
+    # List submissions
+    list_res = client.get(f"/api/campaigns/{camp['id']}/submissions")
+    assert list_res.status_code == 200
+    assert list_res.get_json()["total"] == 1
+
+    # Delete campaign cascades submissions
+    del_camp = client.delete(f"/api/campaigns/{camp['id']}")
+    assert del_camp.status_code == 200
+    assert clipper_store.list_campaign_submissions(camp["id"], db_path=db_file) == []

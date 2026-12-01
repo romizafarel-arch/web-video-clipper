@@ -14,6 +14,7 @@ VALID_CAMPAIGN_STATUSES = {"active", "working", "completed", "archived"}
 VALID_PROFIT_TIERS = {"green", "yellow", "red"}
 VALID_PUBLISH_STATUSES = {"draft", "queued", "published", "failed"}
 VALID_PUBLISH_PLATFORMS = {"tiktok", "instagram", "youtube"}
+VALID_PAYOUT_STATUSES = {"pending", "approved", "paid", "rejected"}
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS campaigns (
@@ -23,10 +24,15 @@ CREATE TABLE IF NOT EXISTS campaigns (
     title TEXT NOT NULL DEFAULT '',
     creator_name TEXT NOT NULL DEFAULT '',
     source_url TEXT NOT NULL DEFAULT '',
+    campaign_url TEXT NOT NULL DEFAULT '',
+    discord_url TEXT NOT NULL DEFAULT '',
+    personal_notes TEXT NOT NULL DEFAULT '',
     cpm_idr INTEGER NOT NULL DEFAULT 0,
     total_budget_idr INTEGER NOT NULL DEFAULT 0,
     remaining_budget_pct REAL NOT NULL DEFAULT 100.0,
     budget_pct_known INTEGER NOT NULL DEFAULT 1,
+    prev_budget_pct REAL,
+    prev_budget_at TEXT,
     per_clip_cap_idr INTEGER NOT NULL DEFAULT 0,
     competitor_count INTEGER NOT NULL DEFAULT 0,
     deadline_at TEXT,
@@ -58,6 +64,12 @@ CREATE TABLE IF NOT EXISTS social_accounts (
     niche TEXT NOT NULL DEFAULT '',
     external_user_id TEXT,
     username TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    followers_count INTEGER NOT NULL DEFAULT 0,
+    video_count INTEGER NOT NULL DEFAULT 0,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    profile_synced_at TEXT,
+    scopes TEXT NOT NULL DEFAULT '',
     access_token TEXT NOT NULL DEFAULT '',
     refresh_token TEXT NOT NULL DEFAULT '',
     token_expires_at TEXT,
@@ -87,6 +99,25 @@ CREATE TABLE IF NOT EXISTS publish_records (
     updated_at TEXT NOT NULL,
     UNIQUE(session_folder, clip_index, platform)
 );
+
+CREATE TABLE IF NOT EXISTS campaign_submissions (
+    id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL,
+    publish_record_id TEXT,
+    platform TEXT NOT NULL DEFAULT 'tiktok',
+    post_url TEXT NOT NULL DEFAULT '',
+    clip_title TEXT NOT NULL DEFAULT '',
+    views_count INTEGER NOT NULL DEFAULT 0,
+    payout_idr INTEGER NOT NULL DEFAULT 0,
+    payout_status TEXT NOT NULL DEFAULT 'pending',
+    notes TEXT NOT NULL DEFAULT '',
+    submitted_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_submissions_campaign
+    ON campaign_submissions(campaign_id, updated_at DESC);
 """
 
 
@@ -117,6 +148,24 @@ def init_db(db_path: Optional[Path | str] = None) -> Path:
             cols = {row[1] for row in conn.execute("PRAGMA table_info(campaigns)").fetchall()}
             if "budget_pct_known" not in cols:
                 conn.execute("ALTER TABLE campaigns ADD COLUMN budget_pct_known INTEGER NOT NULL DEFAULT 1")
+            for col_name in ("campaign_url", "discord_url", "personal_notes"):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE campaigns ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''")
+            if "prev_budget_pct" not in cols:
+                conn.execute("ALTER TABLE campaigns ADD COLUMN prev_budget_pct REAL")
+            if "prev_budget_at" not in cols:
+                conn.execute("ALTER TABLE campaigns ADD COLUMN prev_budget_at TEXT")
+            social_cols = {row[1] for row in conn.execute("PRAGMA table_info(social_accounts)").fetchall()}
+            for col_name, col_def in (
+                ("avatar_url", "TEXT NOT NULL DEFAULT ''"),
+                ("followers_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("video_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("likes_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("profile_synced_at", "TEXT"),
+                ("scopes", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in social_cols:
+                    conn.execute(f"ALTER TABLE social_accounts ADD COLUMN {col_name} {col_def}")
             conn.commit()
         finally:
             conn.close()
@@ -170,6 +219,17 @@ def _normalize_str_list(val: Any) -> List[str]:
 def _row_to_campaign(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
     item["budget_pct_known"] = bool(item.get("budget_pct_known", 1))
+    raw_prev_pct = item.get("prev_budget_pct")
+    item["prev_budget_pct"] = (
+        _safe_float(raw_prev_pct, default=0.0, minimum=0.0, maximum=100.0)
+        if raw_prev_pct is not None and str(raw_prev_pct).strip() != ""
+        else None
+    )
+    raw_prev_at = item.get("prev_budget_at")
+    item["prev_budget_at"] = str(raw_prev_at).strip() if raw_prev_at else None
+    item["campaign_url"] = str(item.get("campaign_url") or "")
+    item["discord_url"] = str(item.get("discord_url") or "")
+    item["personal_notes"] = str(item.get("personal_notes") or "")
     item["required_hashtags"] = _normalize_str_list(item.get("required_hashtags"))
     try:
         reasons = json.loads(item.get("score_reasons") or "[]")
@@ -225,21 +285,51 @@ def _prepare_campaign_fields(data: Dict[str, Any], existing: Optional[Dict[str, 
     else:
         budget_pct_known = 0
 
+    remaining_budget_pct = _safe_float(
+        data.get("remaining_budget_pct", base.get("remaining_budget_pct", 100.0)),
+        default=100.0,
+        minimum=0.0,
+        maximum=100.0,
+    )
+
+    if "prev_budget_pct" in data:
+        raw_prev_pct = data.get("prev_budget_pct")
+        prev_budget_pct = (
+            _safe_float(raw_prev_pct, default=0.0, minimum=0.0, maximum=100.0)
+            if raw_prev_pct is not None and str(raw_prev_pct).strip() != ""
+            else None
+        )
+        raw_prev_at = data.get("prev_budget_at", base.get("prev_budget_at"))
+        prev_budget_at = str(raw_prev_at).strip() if raw_prev_at else None
+    elif existing is not None:
+        old_known = bool(existing.get("budget_pct_known", True))
+        old_pct = _safe_float(existing.get("remaining_budget_pct", 100.0), default=100.0, minimum=0.0, maximum=100.0)
+        if old_known and budget_pct_known == 1 and abs(remaining_budget_pct - old_pct) >= 0.01:
+            prev_budget_pct = old_pct
+            prev_budget_at = str(existing.get("updated_at") or existing.get("created_at") or "").strip() or None
+        else:
+            prev_budget_pct = existing.get("prev_budget_pct")
+            prev_budget_at = existing.get("prev_budget_at")
+    else:
+        prev_budget_pct = None
+        raw_prev_at = data.get("prev_budget_at")
+        prev_budget_at = str(raw_prev_at).strip() if raw_prev_at else None
+
     return {
         "platform": platform,
         "external_id": external_id,
         "title": str(data.get("title", base.get("title", "")) or "").strip(),
         "creator_name": str(data.get("creator_name", base.get("creator_name", "")) or "").strip(),
         "source_url": str(data.get("source_url", base.get("source_url", "")) or "").strip(),
+        "campaign_url": str(data.get("campaign_url", base.get("campaign_url", "")) or "").strip(),
+        "discord_url": str(data.get("discord_url", base.get("discord_url", "")) or "").strip(),
+        "personal_notes": str(data.get("personal_notes", base.get("personal_notes", "")) or "").strip(),
         "cpm_idr": _safe_int(data.get("cpm_idr", base.get("cpm_idr", 0)), default=0, minimum=0),
         "total_budget_idr": _safe_int(data.get("total_budget_idr", base.get("total_budget_idr", 0)), default=0, minimum=0),
-        "remaining_budget_pct": _safe_float(
-            data.get("remaining_budget_pct", base.get("remaining_budget_pct", 100.0)),
-            default=100.0,
-            minimum=0.0,
-            maximum=100.0,
-        ),
+        "remaining_budget_pct": remaining_budget_pct,
         "budget_pct_known": budget_pct_known,
+        "prev_budget_pct": prev_budget_pct,
+        "prev_budget_at": prev_budget_at,
         "per_clip_cap_idr": _safe_int(data.get("per_clip_cap_idr", base.get("per_clip_cap_idr", 0)), default=0, minimum=0),
         "competitor_count": _safe_int(data.get("competitor_count", base.get("competitor_count", 0)), default=0, minimum=0),
         "deadline_at": deadline_at,
@@ -378,6 +468,270 @@ def delete_campaign(campaign_id: str, db_path: Optional[Path | str] = None) -> b
             conn.close()
 
 
+def estimate_submission_payout_idr(views_count: int, cpm_idr: int, per_clip_cap_idr: int = 0) -> int:
+    views = max(0, int(views_count or 0))
+    cpm = max(0, int(cpm_idr or 0))
+    cap = max(0, int(per_clip_cap_idr or 0))
+    if views <= 0 or cpm <= 0:
+        return 0
+    raw = int((views * cpm) // 1000)
+    return min(raw, cap) if cap > 0 else raw
+
+
+def _row_to_submission(row: sqlite3.Row) -> Dict[str, Any]:
+    item = dict(row)
+    item["views_count"] = _safe_int(item.get("views_count"), default=0, minimum=0)
+    item["payout_idr"] = _safe_int(item.get("payout_idr"), default=0, minimum=0)
+    item["post_url"] = str(item.get("post_url") or "")
+    item["clip_title"] = str(item.get("clip_title") or "")
+    item["notes"] = str(item.get("notes") or "")
+    return item
+
+
+def list_campaign_submissions(
+    campaign_id: Optional[str] = None,
+    db_path: Optional[Path | str] = None,
+) -> List[Dict[str, Any]]:
+    init_db(db_path)
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            if campaign_id and str(campaign_id).strip():
+                rows = conn.execute(
+                    "SELECT * FROM campaign_submissions WHERE campaign_id = ? ORDER BY updated_at DESC, submitted_at DESC",
+                    (str(campaign_id).strip(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM campaign_submissions ORDER BY updated_at DESC, submitted_at DESC"
+                ).fetchall()
+            return [_row_to_submission(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def get_campaign_submission(
+    submission_id: str,
+    db_path: Optional[Path | str] = None,
+) -> Optional[Dict[str, Any]]:
+    if not submission_id:
+        return None
+    init_db(db_path)
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            row = conn.execute("SELECT * FROM campaign_submissions WHERE id = ?", (submission_id,)).fetchone()
+            return _row_to_submission(row) if row else None
+        finally:
+            conn.close()
+
+
+def create_campaign_submission(
+    campaign_id: str,
+    data: Dict[str, Any],
+    db_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    cid = str(campaign_id or "").strip()
+    if not cid:
+        raise ValueError("campaign_id wajib diisi.")
+    init_db(db_path)
+    now_iso = _utc_now_iso()
+
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            camp_row = conn.execute(
+                "SELECT id, cpm_idr, per_clip_cap_idr FROM campaigns WHERE id = ?",
+                (cid,),
+            ).fetchone()
+            if not camp_row:
+                raise LookupError("Campaign tidak ditemukan.")
+
+            plat = str(data.get("platform") or "tiktok").strip().lower()
+            if plat not in VALID_PUBLISH_PLATFORMS:
+                plat = "tiktok"
+
+            raw_status = str(data.get("payout_status") or "pending").strip().lower()
+            payout_status = raw_status if raw_status in VALID_PAYOUT_STATUSES else "pending"
+
+            views_count = _safe_int(data.get("views_count"), default=0, minimum=0)
+            explicit_payout = data.get("payout_idr")
+            if explicit_payout is not None and str(explicit_payout).strip() != "":
+                payout_idr = _safe_int(explicit_payout, default=0, minimum=0)
+            elif payout_status == "rejected":
+                payout_idr = 0
+            else:
+                payout_idr = estimate_submission_payout_idr(
+                    views_count,
+                    int(camp_row["cpm_idr"] or 0),
+                    int(camp_row["per_clip_cap_idr"] or 0),
+                )
+
+            pub_rec_id = str(data.get("publish_record_id") or "").strip() or None
+            sub_id = str(data.get("id") or "").strip() or uuid.uuid4().hex[:12]
+            submitted_at = str(data.get("submitted_at") or "").strip() or now_iso
+
+            conn.execute(
+                """INSERT INTO campaign_submissions (
+                    id, campaign_id, publish_record_id, platform, post_url,
+                    clip_title, views_count, payout_idr, payout_status, notes,
+                    submitted_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    sub_id,
+                    cid,
+                    pub_rec_id,
+                    plat,
+                    str(data.get("post_url") or "").strip(),
+                    str(data.get("clip_title") or "").strip(),
+                    views_count,
+                    payout_idr,
+                    payout_status,
+                    str(data.get("notes") or "").strip(),
+                    submitted_at,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+            saved = conn.execute("SELECT * FROM campaign_submissions WHERE id = ?", (sub_id,)).fetchone()
+            return _row_to_submission(saved)
+        finally:
+            conn.close()
+
+
+def update_campaign_submission(
+    submission_id: str,
+    patch: Dict[str, Any],
+    db_path: Optional[Path | str] = None,
+) -> Optional[Dict[str, Any]]:
+    sid = str(submission_id or "").strip()
+    if not sid:
+        return None
+    init_db(db_path)
+    now_iso = _utc_now_iso()
+
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            row = conn.execute("SELECT * FROM campaign_submissions WHERE id = ?", (sid,)).fetchone()
+            if not row:
+                return None
+            existing = _row_to_submission(row)
+            camp_row = conn.execute(
+                "SELECT cpm_idr, per_clip_cap_idr FROM campaigns WHERE id = ?",
+                (existing["campaign_id"],),
+            ).fetchone()
+
+            plat = str(patch.get("platform", existing["platform"]) or "tiktok").strip().lower()
+            if plat not in VALID_PUBLISH_PLATFORMS:
+                plat = existing["platform"]
+
+            raw_status = str(patch.get("payout_status", existing["payout_status"]) or "pending").strip().lower()
+            payout_status = raw_status if raw_status in VALID_PAYOUT_STATUSES else existing["payout_status"]
+
+            views_count = _safe_int(patch.get("views_count", existing["views_count"]), default=0, minimum=0)
+            if "payout_idr" in patch and patch.get("payout_idr") is not None and str(patch.get("payout_idr")).strip() != "":
+                payout_idr = _safe_int(patch.get("payout_idr"), default=0, minimum=0)
+            elif payout_status == "rejected":
+                payout_idr = 0
+            elif "views_count" in patch and camp_row is not None:
+                payout_idr = estimate_submission_payout_idr(
+                    views_count,
+                    int(camp_row["cpm_idr"] or 0),
+                    int(camp_row["per_clip_cap_idr"] or 0),
+                )
+            else:
+                payout_idr = existing["payout_idr"]
+
+            conn.execute(
+                """UPDATE campaign_submissions
+                   SET platform = ?, post_url = ?, clip_title = ?, views_count = ?,
+                       payout_idr = ?, payout_status = ?, notes = ?, updated_at = ?
+                   WHERE id = ?""",
+                (
+                    plat,
+                    str(patch.get("post_url", existing["post_url"]) or "").strip(),
+                    str(patch.get("clip_title", existing["clip_title"]) or "").strip(),
+                    views_count,
+                    payout_idr,
+                    payout_status,
+                    str(patch.get("notes", existing["notes"]) or "").strip(),
+                    now_iso,
+                    sid,
+                ),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM campaign_submissions WHERE id = ?", (sid,)).fetchone()
+            return _row_to_submission(updated) if updated else None
+        finally:
+            conn.close()
+
+
+def delete_campaign_submission(submission_id: str, db_path: Optional[Path | str] = None) -> bool:
+    sid = str(submission_id or "").strip()
+    if not sid:
+        return False
+    init_db(db_path)
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            cur = conn.execute("DELETE FROM campaign_submissions WHERE id = ?", (sid,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_campaign_submission_stats(db_path: Optional[Path | str] = None) -> Dict[str, Dict[str, int]]:
+    init_db(db_path)
+    stats: Dict[str, Dict[str, int]] = {}
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            rows = conn.execute(
+                """SELECT campaign_id, payout_status,
+                          COUNT(*) AS cnt,
+                          COALESCE(SUM(views_count), 0) AS total_views,
+                          COALESCE(SUM(payout_idr), 0) AS total_payout
+                   FROM campaign_submissions
+                   GROUP BY campaign_id, payout_status"""
+            ).fetchall()
+        finally:
+            conn.close()
+
+    for row in rows:
+        cid = str(row["campaign_id"] or "").strip()
+        if not cid:
+            continue
+        bucket = stats.setdefault(
+            cid,
+            {
+                "submitted_count": 0,
+                "total_views": 0,
+                "estimated_payout_idr": 0,
+                "paid_idr": 0,
+                "pending_count": 0,
+                "approved_count": 0,
+                "paid_count": 0,
+                "rejected_count": 0,
+            },
+        )
+        status_key = str(row["payout_status"] or "pending").strip().lower()
+        cnt = int(row["cnt"] or 0)
+        views = int(row["total_views"] or 0)
+        payout = int(row["total_payout"] or 0)
+        bucket["submitted_count"] += cnt
+        bucket["total_views"] += views
+        if status_key != "rejected":
+            bucket["estimated_payout_idr"] += payout
+        if status_key == "paid":
+            bucket["paid_idr"] += payout
+        count_field = f"{status_key}_count"
+        if count_field in bucket:
+            bucket[count_field] += cnt
+    return stats
+
+
 def _normalize_hashtags(val: Any) -> List[str]:
     raw_tags = _normalize_str_list(val)
     result: List[str] = []
@@ -445,6 +799,35 @@ def list_publish_records(
             return [_row_to_publish_record(r) for r in rows]
         finally:
             conn.close()
+
+
+def get_campaign_publish_stats(db_path: Optional[Path | str] = None) -> Dict[str, Dict[str, int]]:
+    """Aggregate publish_records counts per campaign_id in a single query."""
+    init_db(db_path)
+    stats: Dict[str, Dict[str, int]] = {}
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            rows = conn.execute(
+                """SELECT campaign_id, publish_status, COUNT(*) AS cnt
+                   FROM publish_records
+                   WHERE campaign_id IS NOT NULL AND campaign_id != ''
+                   GROUP BY campaign_id, publish_status"""
+            ).fetchall()
+        finally:
+            conn.close()
+
+    for row in rows:
+        cid = str(row["campaign_id"] or "").strip()
+        if not cid:
+            continue
+        bucket = stats.setdefault(cid, {"total": 0, "draft": 0, "queued": 0, "published": 0, "failed": 0})
+        status_key = str(row["publish_status"] or "draft").strip().lower()
+        count = int(row["cnt"] or 0)
+        bucket["total"] += count
+        if status_key in bucket:
+            bucket[status_key] += count
+    return stats
 
 
 def upsert_publish_record(
@@ -570,6 +953,11 @@ def _row_to_social_account(row: sqlite3.Row, include_tokens: bool = False) -> Di
     item = dict(row)
     access_token = str(item.get("access_token") or "")
     refresh_token = str(item.get("refresh_token") or "")
+    item["avatar_url"] = str(item.get("avatar_url") or "")
+    item["followers_count"] = _safe_int(item.get("followers_count"), default=0, minimum=0)
+    item["video_count"] = _safe_int(item.get("video_count"), default=0, minimum=0)
+    item["likes_count"] = _safe_int(item.get("likes_count"), default=0, minimum=0)
+    item["scopes"] = str(item.get("scopes") or "")
     item["is_default"] = bool(item.get("is_default"))
     item["has_access_token"] = bool(access_token)
     item["has_refresh_token"] = bool(refresh_token)
@@ -688,6 +1076,12 @@ def upsert_social_account(
                 "niche": str(data.get("niche", existing.get("niche", "")) or "").strip(),
                 "external_user_id": external_user_id if external_user_id is not None else existing.get("external_user_id"),
                 "username": username,
+                "avatar_url": str(data.get("avatar_url", existing.get("avatar_url", "")) or "").strip(),
+                "followers_count": _safe_int(data.get("followers_count", existing.get("followers_count", 0)), default=0, minimum=0),
+                "video_count": _safe_int(data.get("video_count", existing.get("video_count", 0)), default=0, minimum=0),
+                "likes_count": _safe_int(data.get("likes_count", existing.get("likes_count", 0)), default=0, minimum=0),
+                "profile_synced_at": data.get("profile_synced_at", existing.get("profile_synced_at")),
+                "scopes": str(data.get("scopes", existing.get("scopes", "")) or "").strip(),
                 "access_token": str(data.get("access_token", existing.get("access_token", "")) or ""),
                 "refresh_token": str(data.get("refresh_token", existing.get("refresh_token", "")) or ""),
                 "token_expires_at": data.get("token_expires_at", existing.get("token_expires_at")),

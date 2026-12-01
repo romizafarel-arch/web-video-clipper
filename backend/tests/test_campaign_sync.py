@@ -316,7 +316,7 @@ def test_flask_sync_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     status_data = status_resp.get_json()
     assert isinstance(status_data["playwright_installed"], bool)
     platform_ids = [p["id"] for p in status_data["platforms"]]
-    assert platform_ids == ["motion_klip", "ternakklip"]
+    assert platform_ids == ["motion_klip", "ternakklip", "discord"]
 
     bad_login = client.post("/api/campaigns/sync/login", json={"platform": "tidak_ada"})
     assert bad_login.status_code == 400
@@ -567,3 +567,170 @@ def test_resync_preserves_user_status_and_manual_fields(tmp_path: Path):
     assert saved["required_hashtags"] == ["#wajib1"]
     assert saved["budget_pct_known"] is True
     assert saved["remaining_budget_pct"] == 80.0
+
+
+def test_card_discord_url_and_detail_page_enrichment(tmp_path: Path):
+    db_file = tmp_path / "detail.db"
+    profile_dir = tmp_path / ".playwright_profile"
+
+    snapshot = {
+        "final_url": "https://www.motionklip.online/explore",
+        "title": "Motion Klip",
+        "body_text": "Motion Klip Explore",
+        "cards": [
+            {
+                "data_id": "mk-rucas",
+                "title": "Rucas Boxing Campaign",
+                "href": "/campaigns/rucas-boxing",
+                "all_hrefs": ["/campaigns/rucas-boxing", "https://discord.gg/rucas-clipper"],
+                "source_url": "",
+                "text": "Rucas Boxing Campaign\nCPM Rp 6.000/1k views\nBudget terpakai Rp 20jt\n180\nGabung Campaign",
+            }
+        ],
+        "detail_pages": {
+            "https://www.motionklip.online/campaigns/rucas-boxing": {
+                "body_text": (
+                    "Rucas Boxing Official Brief\n"
+                    "Cap Rp 300.000\n"
+                    "Durasi 25-60 detik\n"
+                    "Wajib hashtag #rucasboxing #motionklip\n"
+                    "VOD: https://www.youtube.com/watch?v=rucasVod99\n"
+                    "Join Discord: https://discord.gg/rucas-clipper"
+                ),
+                "links": [
+                    "https://www.youtube.com/watch?v=rucasVod99",
+                    "https://discord.gg/rucas-clipper",
+                ],
+            }
+        },
+    }
+
+    res = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *args, **kwargs: snapshot,
+    )
+    assert res["status"] == "ok"
+    assert res["created_count"] == 1
+    c = res["campaigns"][0]
+    assert c["campaign_url"] == "https://www.motionklip.online/campaigns/rucas-boxing"
+    assert c["discord_url"] == "https://discord.gg/rucas-clipper"
+    assert c["source_url"] == "https://www.youtube.com/watch?v=rucasVod99"
+    assert c["per_clip_cap_idr"] == 300_000
+    assert c["min_duration_sec"] == 25
+    assert c["max_duration_sec"] == 60
+    assert c["required_hashtags"] == ["#rucasboxing", "#motionklip"]
+    assert c["brief_readiness"] == "ready"
+
+
+def test_discord_channel_enrich_existing_campaign_without_duplicate(tmp_path: Path):
+    db_file = tmp_path / "enrich.db"
+    profile_dir = tmp_path / ".playwright_profile"
+
+    existing = clipper_store.upsert_campaign(
+        {
+            "platform": "motion_klip",
+            "external_id": "mk-windah",
+            "title": "Windah Campaign is Back",
+            "cpm_idr": 6000,
+            "total_budget_idr": 20_000_000,
+            "remaining_budget_pct": 50.0,
+            "budget_pct_known": True,
+            "campaign_url": "https://www.motionklip.online/campaigns/windah",
+            "discord_url": "https://discord.gg/windah",
+            "personal_notes": "Garap malam ini",
+        },
+        db_path=db_file,
+    )
+
+    discord_channel_url = "https://discord.com/channels/111222333/444555666/777888999"
+
+    def fake_discord_snapshot(meta, url, pdir, max_items=10):
+        return {
+            "final_url": url,
+            "title": "#brief-windah | Discord",
+            "body_text": (
+                "BRIEF RESMI WINDAH:\n"
+                "VOD Youtube: https://www.youtube.com/watch?v=windahVod1\n"
+                "Hashtag wajib: #windahbasudara #klipwindah\n"
+                "Dilarang reupload mentah & wajib cut jeda.\n"
+                "Sound: Pakai original audio\n"
+                "Durasi 20-60 detik"
+            ),
+            "cards": [],
+        }
+
+    def fake_llm_parser(raw_text="", image_b64=None, platform_hint="", config=None):
+        return {
+            "platform": "discord",
+            "title": "Brief Resmi Windah",
+            "creator_name": "Windah Basudara",
+            "source_url": "https://www.youtube.com/watch?v=windahVod1",
+            "discord_url": "",
+            "campaign_url": "",
+            "cpm_idr": 6000,
+            "total_budget_idr": 20_000_000,
+            "remaining_budget_pct": 100.0,
+            "budget_pct_known": False,
+            "per_clip_cap_idr": 350_000,
+            "competitor_count": 0,
+            "deadline_at": None,
+            "min_duration_sec": 20,
+            "max_duration_sec": 60,
+            "required_hashtags": ["#windahbasudara", "#klipwindah"],
+            "forbidden_rules": "Dilarang reupload mentah & wajib cut jeda.",
+            "sound_note": "Pakai original audio",
+            "raw_brief": raw_text,
+        }
+
+    result = campaign_sync.enrich_campaign_brief(
+        campaign_id=existing["id"],
+        discord_url=discord_channel_url,
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=fake_discord_snapshot,
+        llm_parser_fn=fake_llm_parser,
+    )
+    assert result["status"] == "ok"
+    updated = result["campaign"]
+    assert updated["id"] == existing["id"]
+    assert updated["platform"] == "motion_klip"
+    assert updated["title"] == "Windah Campaign is Back"
+    assert updated["personal_notes"] == "Garap malam ini"
+    assert updated["source_url"] == "https://www.youtube.com/watch?v=windahVod1"
+    assert updated["discord_url"] == discord_channel_url
+    assert updated["required_hashtags"] == ["#windahbasudara", "#klipwindah"]
+    assert updated["per_clip_cap_idr"] == 350_000
+    assert updated["brief_readiness"] == "ready"
+    assert len(clipper_store.list_campaigns(db_path=db_file)) == 1
+
+
+def test_flask_enrich_brief_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "flask_enrich.db"
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", db_file)
+
+    created = clipper_store.upsert_campaign(
+        {"platform": "motion_klip", "title": "Campaign Kosong", "cpm_idr": 5000},
+        db_path=db_file,
+    )
+    monkeypatch.setattr(
+        web_app,
+        "enrich_campaign_brief",
+        lambda campaign_id, **kwargs: {
+            "status": "ok",
+            "campaign": {**created, "source_url": "https://youtu.be/test123", "brief_readiness": "ready"},
+            "message": "Brief dilengkapi.",
+        },
+    )
+
+    client = web_app.app.test_client()
+    resp = client.post(
+        f"/api/campaigns/{created['id']}/enrich-brief",
+        json={"raw_text": "VOD https://youtu.be/test123"},
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["status"] == "ok"
+    assert data["campaign"]["source_url"] == "https://youtu.be/test123"
+    assert data["campaign"]["brief_readiness"] == "ready"

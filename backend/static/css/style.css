@@ -607,9 +607,10 @@ h1, h2, h3, h4, h5, h6 {
 /* Segmented Control Filter Chips (MotionKit Chips) */
 .segmented-pills {
   display: flex;
+  flex-wrap: wrap;
   background: var(--surface-sunken);
   border: 1px solid var(--border-moderate);
-  border-radius: var(--radius-pill);
+  border-radius: 12px;
   padding: 3px;
   gap: 3px;
 }

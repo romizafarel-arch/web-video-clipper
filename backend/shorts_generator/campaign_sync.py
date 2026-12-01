@@ -23,6 +23,9 @@ from urllib.parse import urljoin, urlparse
 from . import clipper_store
 from .campaign_engine import (
     calculate_profitability_score,
+    compute_brief_readiness,
+    extract_discord_url,
+    is_discord_url,
     normalize_hashtags,
     normalize_platform,
     parse_campaign_brief,
@@ -68,6 +71,13 @@ SUPPORTED_SYNC_PLATFORMS: Dict[str, Dict[str, Any]] = {
             "a[href*='/explore']",
         ],
     },
+    "discord": {
+        "id": "discord",
+        "label": "Discord Web",
+        "env_var": "CAMPAIGN_SYNC_DISCORD_URL",
+        "default_url": "https://discord.com/app",
+        "card_selectors": [],
+    },
 }
 
 _CHALLENGE_MARKERS = (
@@ -106,6 +116,8 @@ _LOGIN_TEXT_MARKERS = (
     "masuk dengan google",
     "lupa kata sandi",
     "forgot password",
+    "log in with qr code",
+    "welcome back! we're so excited to see you again",
 )
 
 _CAMPAIGN_SIGNAL_RE = re.compile(
@@ -215,6 +227,15 @@ def detect_access_block(url: str, title: str, body_text: str) -> Optional[Dict[s
             "reason": (
                 "Sesi login belum aktif atau sudah kedaluwarsa di profil browser lokal. "
                 "Klik 'Login Browser', masuk ke akun secara manual, lalu tutup browser dan klik 'Sync Now'."
+            ),
+        }
+
+    if "discord.com" in lower_url and ("/login" in parsed_path or "log in with qr code" in combined):
+        return {
+            "status": "login_required",
+            "reason": (
+                "Sesi Discord Web belum login di profil browser lokal. "
+                "Pilih platform 'Discord Web', klik 'Login Browser', login manual (QR/email), lalu tutup browser."
             ),
         }
 
@@ -478,11 +499,41 @@ def extract_cards_deterministic(
         hashtags = normalize_hashtags(re.findall(r"#[a-zA-Z0-9_]+", text))
 
         raw_href = str(card.get("href") or "").strip()
-        abs_href = urljoin(base_url, raw_href) if raw_href and base_url else raw_href
+        raw_all_hrefs = card.get("all_hrefs") if isinstance(card.get("all_hrefs"), list) else []
+        candidate_hrefs: List[str] = []
+        for raw_candidate in [raw_href, *[str(h or "").strip() for h in raw_all_hrefs]]:
+            if not raw_candidate:
+                continue
+            resolved = urljoin(base_url, raw_candidate) if base_url else raw_candidate
+            if resolved and resolved not in candidate_hrefs:
+                candidate_hrefs.append(resolved)
+
+        abs_href = candidate_hrefs[0] if candidate_hrefs else ""
+        discord_url = ""
+        campaign_url = ""
+        vod_from_hrefs = ""
+        for href_item in candidate_hrefs:
+            clean_href = sanitize_http_url(href_item)
+            if not clean_href:
+                continue
+            if not discord_url and is_discord_url(clean_href):
+                discord_url = clean_href
+            elif not vod_from_hrefs and _is_vod_url(clean_href):
+                vod_from_hrefs = clean_href
+            elif not campaign_url and not is_discord_url(clean_href) and not _is_vod_url(clean_href):
+                campaign_url = clean_href
+
+        if not discord_url:
+            discord_url = extract_discord_url(text)
+        if not campaign_url and discord_url:
+            campaign_url = discord_url
+
         raw_source = str(card.get("source_url") or "").strip()
-        candidate_source = sanitize_http_url(raw_source, fallback_text=text)
-        if not candidate_source and abs_href and _is_vod_url(abs_href):
-            candidate_source = sanitize_http_url(abs_href)
+        candidate_source = sanitize_http_url(raw_source, fallback_text=text, exclude_discord=True)
+        if candidate_source and not _is_vod_url(candidate_source):
+            candidate_source = ""
+        if not candidate_source and vod_from_hrefs:
+            candidate_source = sanitize_http_url(vod_from_hrefs, exclude_discord=True)
         source_url = candidate_source
 
         has_signal = any(
@@ -491,7 +542,8 @@ def extract_cards_deterministic(
                 total_budget_idr > 0,
                 per_clip_cap_idr > 0,
                 bool(hashtags),
-                bool(raw_source),
+                bool(source_url),
+                bool(discord_url),
             )
         )
         if not has_signal:
@@ -518,6 +570,8 @@ def extract_cards_deterministic(
             "title": title,
             "creator_name": creator_name,
             "source_url": source_url,
+            "campaign_url": campaign_url,
+            "discord_url": discord_url,
             "cpm_idr": cpm_idr,
             "total_budget_idr": total_budget_idr,
             "remaining_budget_pct": remaining_pct,
@@ -621,8 +675,16 @@ def _scrape_cards_js(selectors: List[str], max_items: int) -> str:
         for (const el of nodes.slice(0, maxItems)) {
             const heading = el.querySelector('h1, h2, h3, h4, [class*="title"], [class*="Title"]');
             const link = el.tagName === 'A' ? el : el.querySelector('a[href]');
+            const linkEls = el.tagName === 'A' ? [el, ...Array.from(el.querySelectorAll('a[href]'))] : Array.from(el.querySelectorAll('a[href]'));
+            const allHrefs = Array.from(
+                new Set(
+                    linkEls
+                        .map((a) => (a.getAttribute('href') || '').trim())
+                        .filter(Boolean)
+                )
+            );
             const vodLink = el.querySelector(
-                'a[href*="youtube.com"], a[href*="youtu.be"], a[href*="drive.google.com"], a[href*="twitch.tv"]'
+                'a[href*="youtube.com"], a[href*="youtu.be"], a[href*="drive.google.com"], a[href*="twitch.tv"], a[href*="kick.com"]'
             );
             const dataId =
                 el.getAttribute('data-campaign-id') ||
@@ -677,6 +739,7 @@ def _scrape_cards_js(selectors: List[str], max_items: int) -> str:
                 title: heading ? (heading.innerText || '').trim() : '',
                 creator_name: creatorName,
                 href: link ? (link.getAttribute('href') || '') : '',
+                all_hrefs: allHrefs,
                 source_url: vodLink ? (vodLink.getAttribute('href') || '') : '',
                 progress_pct: progressPct,
                 competitor_count: competitorCount,
@@ -693,13 +756,172 @@ def _scrape_cards_js(selectors: List[str], max_items: int) -> str:
     }"""
 
 
+_DETAIL_PAGE_JS = r"""() => {
+    const links = Array.from(document.querySelectorAll('a[href]'))
+        .map((a) => (a.href || a.getAttribute('href') || '').trim())
+        .filter(Boolean);
+    return {
+        final_url: window.location.href || '',
+        title: document.title || '',
+        body_text: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 15000),
+        links: Array.from(new Set(links)).slice(0, 120),
+    };
+}"""
+
+_DISCORD_CHANNEL_JS = r"""(targetMsgId) => {
+    const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 20000);
+    const msgNodes = Array.from(document.querySelectorAll('li[id^="chat-messages-"], [id^="chat-messages-"]'));
+    let selected = [];
+    if (targetMsgId && msgNodes.length > 0) {
+        const idx = msgNodes.findIndex((n) => (n.id || '').endsWith('-' + targetMsgId));
+        if (idx >= 0) {
+            selected = msgNodes.slice(Math.max(0, idx - 1), Math.min(msgNodes.length, idx + 3));
+        }
+    }
+    if (selected.length === 0 && msgNodes.length > 0) {
+        selected = msgNodes.slice(-15);
+    }
+
+    const msgChunks = [];
+    const links = [];
+    for (const node of selected) {
+        const txt = (node.innerText || '').trim();
+        if (txt) msgChunks.push(txt);
+        for (const a of Array.from(node.querySelectorAll('a[href]'))) {
+            const href = (a.href || a.getAttribute('href') || '').trim();
+            if (href && /^https?:\/\//i.test(href)) {
+                links.push(href);
+            }
+        }
+    }
+    const uniqueLinks = Array.from(new Set(links)).filter(
+        (u) => !u.includes('cdn.discordapp.com/avatars') && !u.includes('cdn.discordapp.com/emojis')
+    );
+    const combinedMessages = msgChunks.join('\n\n---\n\n');
+    const linksBlock = uniqueLinks.length > 0 ? '\n\nTautan dari pesan Discord:\n' + uniqueLinks.join('\n') : '';
+    const finalBody = combinedMessages ? (combinedMessages + linksBlock).slice(0, 20000) : bodyText;
+
+    return {
+        final_url: window.location.href || '',
+        title: document.title || '',
+        body_text: finalBody,
+        links: uniqueLinks,
+        cards: [],
+        message_count: selected.length,
+    };
+}"""
+
+
+def _extract_discord_message_id(url: str) -> str:
+    parsed = urlparse((url or "").strip())
+    parts = [p for p in parsed.path.split("/") if p]
+    # /channels/<guild_id>/<channel_id>/<message_id>
+    if len(parts) >= 4 and parts[0] == "channels" and parts[3].isdigit():
+        return parts[3]
+    return ""
+
+
+def _is_discord_channel_url(url: str) -> bool:
+    parsed = urlparse((url or "").strip())
+    host = parsed.netloc.split(":")[0].lower()
+    if not ("discord.com" in host or "discordapp.com" in host):
+        return False
+    parts = [p for p in parsed.path.split("/") if p]
+    return len(parts) >= 3 and parts[0] == "channels"
+
+
+def _fetch_discord_channel_snapshot(
+    platform_meta: Dict[str, Any],
+    target_url: str,
+    profile_dir: Path,
+    timeout_ms: int = 30_000,
+    max_items: int = 10,
+) -> Dict[str, Any]:
+    from playwright.sync_api import sync_playwright  # type: ignore
+
+    target_msg_id = _extract_discord_message_id(target_url)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            headless=True,
+            viewport={"width": 1366, "height": 900},
+        )
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+            try:
+                page.wait_for_selector(
+                    '[id^="chat-messages-"], [data-list-id="chat-messages"], input[name="email"]',
+                    timeout=min(12_000, timeout_ms),
+                )
+            except Exception:
+                pass
+            page.wait_for_timeout(1_200)
+            snapshot = page.evaluate(_DISCORD_CHANNEL_JS, target_msg_id)
+            return snapshot if isinstance(snapshot, dict) else {}
+        finally:
+            context.close()
+
+
+def _collect_detail_candidate_urls(
+    raw_cards: List[Dict[str, Any]],
+    base_url: str,
+    max_detail_visits: int = 8,
+) -> List[str]:
+    base_host = urlparse(base_url).netloc.lower()
+    urls: List[str] = []
+    seen = set()
+    for card in raw_cards:
+        if not isinstance(card, dict):
+            continue
+        all_hrefs = [card.get("href") or ""]
+        if isinstance(card.get("all_hrefs"), list):
+            all_hrefs.extend(card.get("all_hrefs") or [])
+        has_discord = any(is_discord_url(h) for h in all_hrefs if h)
+        has_vod = bool(card.get("source_url")) or any(_is_vod_url(str(h)) for h in all_hrefs if h)
+        if has_discord and has_vod:
+            continue
+        for raw_h in all_hrefs:
+            cand = urljoin(base_url, str(raw_h or "").strip())
+            parsed = urlparse(cand)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                continue
+            if is_discord_url(cand) or _is_vod_url(cand):
+                continue
+            if not _hosts_related(parsed.netloc, base_host):
+                continue
+            lower_path = parsed.path.lower()
+            if any(seg in lower_path for seg in _LOGIN_URL_SEGMENTS):
+                continue
+            if parsed.path.strip("/") in {"", "explore", "campaigns", "campaign", "dashboard"}:
+                continue
+            if cand not in seen:
+                seen.add(cand)
+                urls.append(cand)
+                break
+        if len(urls) >= max_detail_visits:
+            break
+    return urls
+
+
 def _fetch_page_snapshot(
     platform_meta: Dict[str, Any],
     target_url: str,
     profile_dir: Path,
     timeout_ms: int = 30_000,
     max_items: int = 100,
+    max_detail_visits: int = 8,
 ) -> Dict[str, Any]:
+    if platform_meta.get("id") == "discord":
+        return _fetch_discord_channel_snapshot(
+            platform_meta=platform_meta,
+            target_url=target_url,
+            profile_dir=profile_dir,
+            timeout_ms=timeout_ms,
+            max_items=max_items,
+        )
+
     from playwright.sync_api import sync_playwright  # type: ignore
 
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -726,7 +948,29 @@ def _fetch_page_snapshot(
                 _scrape_cards_js(platform_meta["card_selectors"], max_items),
                 {"selectors": platform_meta["card_selectors"], "maxItems": max_items},
             )
-            return snapshot if isinstance(snapshot, dict) else {}
+            if not isinstance(snapshot, dict):
+                return {}
+
+            final_url = str(snapshot.get("final_url") or target_url)
+            raw_cards = snapshot.get("cards") if isinstance(snapshot.get("cards"), list) else []
+            detail_urls = _collect_detail_candidate_urls(
+                raw_cards=raw_cards,
+                base_url=final_url,
+                max_detail_visits=max_detail_visits,
+            )
+            detail_pages: Dict[str, Dict[str, Any]] = {}
+            for d_url in detail_urls:
+                try:
+                    page.goto(d_url, wait_until="domcontentloaded", timeout=min(12_000, timeout_ms))
+                    page.wait_for_timeout(900)
+                    detail_snap = page.evaluate(_DETAIL_PAGE_JS)
+                    if isinstance(detail_snap, dict):
+                        detail_pages[d_url] = detail_snap
+                except Exception:
+                    continue
+            if detail_pages:
+                snapshot["detail_pages"] = detail_pages
+            return snapshot
         finally:
             context.close()
 
@@ -922,6 +1166,9 @@ def open_login_browser(
 _SYNC_PRESERVE_STR_FIELDS = (
     "creator_name",
     "source_url",
+    "campaign_url",
+    "discord_url",
+    "personal_notes",
     "deadline_at",
     "forbidden_rules",
     "sound_note",
@@ -937,14 +1184,29 @@ _SYNC_PRESERVE_INT_FIELDS = (
 )
 
 
-def _merge_synced_with_existing(item: Dict[str, Any], existing: Dict[str, Any]) -> Dict[str, Any]:
+def _merge_synced_with_existing(
+    item: Dict[str, Any],
+    existing: Dict[str, Any],
+    prefer_longer_raw_brief: bool = False,
+) -> Dict[str, Any]:
     """Merge a newly scraped card with an existing DB record without clobbering user edits."""
     merged = dict(item)
     merged["status"] = existing.get("status") or "active"
+    if not str(merged.get("title") or "").strip() or merged.get("title") == "Campaign Tanpa Judul":
+        if str(existing.get("title") or "").strip():
+            merged["title"] = existing["title"]
 
     for field in _SYNC_PRESERVE_STR_FIELDS:
         new_val = merged.get(field)
         old_val = existing.get(field)
+        if (
+            field == "raw_brief"
+            and prefer_longer_raw_brief
+            and new_val
+            and old_val
+            and len(str(new_val).strip()) > len(str(old_val).strip())
+        ):
+            continue
         if (new_val is None or str(new_val).strip() == "") and old_val is not None and str(old_val).strip() != "":
             merged[field] = old_val
 
@@ -961,6 +1223,54 @@ def _merge_synced_with_existing(item: Dict[str, Any], existing: Dict[str, Any]) 
 
     merged.update(calculate_profitability_score(merged))
     return merged
+
+
+def _apply_detail_pages_enrichment(
+    items: List[Dict[str, Any]],
+    detail_pages: Dict[str, Dict[str, Any]],
+) -> None:
+    """Enrich synced cards deterministically with Discord/VOD links and brief fields from detail pages."""
+    if not detail_pages:
+        return
+    for item in items:
+        c_url = str(item.get("campaign_url") or "").strip()
+        detail = detail_pages.get(c_url) if c_url else None
+        if not isinstance(detail, dict):
+            continue
+        body = str(detail.get("body_text") or "").strip()
+        links = detail.get("links") if isinstance(detail.get("links"), list) else []
+
+        if not item.get("discord_url"):
+            for link in links:
+                if is_discord_url(link):
+                    item["discord_url"] = sanitize_http_url(link)
+                    break
+            if not item.get("discord_url") and body:
+                item["discord_url"] = extract_discord_url(body)
+
+        if not item.get("source_url"):
+            for link in links:
+                if _is_vod_url(str(link)) and not is_discord_url(link):
+                    item["source_url"] = sanitize_http_url(link, exclude_discord=True)
+                    break
+            if not item.get("source_url") and body:
+                cand_vod = sanitize_http_url("", fallback_text=body, exclude_discord=True)
+                if cand_vod and _is_vod_url(cand_vod):
+                    item["source_url"] = cand_vod
+
+        if body:
+            if not item.get("required_hashtags"):
+                item["required_hashtags"] = normalize_hashtags(re.findall(r"#[a-zA-Z0-9_]+", body))
+            if not item.get("per_clip_cap_idr"):
+                item["per_clip_cap_idr"] = _extract_cap_idr(body)
+            if not item.get("min_duration_sec") and not item.get("max_duration_sec"):
+                min_d, max_d = _extract_duration_bounds(body)
+                if min_d or max_d:
+                    item["min_duration_sec"] = min_d
+                    item["max_duration_sec"] = max_d
+            if len(body) > len(str(item.get("raw_brief") or "")):
+                item["raw_brief"] = body[:3000]
+            item.update(calculate_profitability_score(item))
 
 
 def sync_campaigns_from_platform(
@@ -983,6 +1293,25 @@ def sync_campaigns_from_platform(
     )
     resolved_url = validate_sync_url(target_url, learned_url or meta["resolved_url"])
     capped_items = max(1, min(100, int(max_items or 100)))
+
+    if meta["id"] == "discord" and fetch_snapshot_fn is None and not _is_discord_channel_url(resolved_url):
+        return {
+            "status": "error",
+            "platform": meta["id"],
+            "platform_label": meta["label"],
+            "target_url": resolved_url,
+            "final_url": resolved_url,
+            "extraction_mode": "none",
+            "synced_count": 0,
+            "created_count": 0,
+            "updated_count": 0,
+            "campaigns": [],
+            "message": (
+                "Untuk ambil info via AI, tempel URL channel/pesan Discord "
+                "(contoh: https://discord.com/channels/SERVER_ID/CHANNEL_ID). "
+                "Jika masih berupa link invite discord.gg, buka servernya dulu lalu salin link channel."
+            ),
+        }
 
     if fetch_snapshot_fn is None and not is_playwright_installed():
         return {
@@ -1057,12 +1386,20 @@ def sync_campaigns_from_platform(
         }
 
     extraction_mode = "selector"
-    parsed_items = extract_cards_deterministic(
-        platform=meta["id"],
-        raw_cards=raw_cards,
-        base_url=final_url,
-        max_items=capped_items,
+    parsed_items = (
+        []
+        if meta["id"] == "discord"
+        else extract_cards_deterministic(
+            platform=meta["id"],
+            raw_cards=raw_cards,
+            base_url=final_url,
+            max_items=capped_items,
+        )
     )
+
+    detail_pages = snapshot.get("detail_pages") if isinstance(snapshot.get("detail_pages"), dict) else {}
+    if parsed_items and detail_pages:
+        _apply_detail_pages_enrichment(parsed_items, detail_pages)
 
     if not parsed_items and body_text.strip():
         extraction_mode = "llm_fallback"
@@ -1072,6 +1409,12 @@ def sync_campaigns_from_platform(
             config=config,
             parser_fn=llm_parser_fn,
         )
+        if meta["id"] == "discord" and parsed_items:
+            for item in parsed_items:
+                if not item.get("discord_url"):
+                    item["discord_url"] = final_url
+                if not item.get("campaign_url"):
+                    item["campaign_url"] = final_url
 
     if not parsed_items:
         return {
@@ -1112,6 +1455,14 @@ def sync_campaigns_from_platform(
         else:
             scored = {**item, **calculate_profitability_score(item)}
         saved = clipper_store.upsert_campaign(scored, db_path=db_path)
+        fresh_score = calculate_profitability_score(saved)
+        if (
+            fresh_score["profit_score"] != saved.get("profit_score")
+            or fresh_score["profit_tier"] != saved.get("profit_tier")
+            or fresh_score["score_reasons"] != saved.get("score_reasons")
+        ):
+            saved = clipper_store.update_campaign(saved["id"], fresh_score, db_path=db_path) or saved
+        saved.update(fresh_score)
         saved_campaigns.append(saved)
         if existing is not None:
             updated_count += 1
@@ -1121,6 +1472,8 @@ def sync_campaigns_from_platform(
             existing_by_ext[ext_id] = saved
 
     mode_label = "selector DOM" if extraction_mode == "selector" else "fallback AI"
+    for item in saved_campaigns:
+        item["brief_readiness"] = compute_brief_readiness(item)
     return {
         "status": "ok",
         "platform": meta["id"],
@@ -1136,4 +1489,110 @@ def sync_campaigns_from_platform(
             f"Sync {meta['label']} selesai via {mode_label}: "
             f"{created_count} baru, {updated_count} diperbarui."
         ),
+    }
+
+
+def enrich_campaign_brief(
+    campaign_id: str,
+    raw_text: str = "",
+    image_b64: Optional[str] = None,
+    discord_url: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path | str] = None,
+    profile_dir: Optional[Path] = None,
+    fetch_snapshot_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    llm_parser_fn: Callable[..., Dict[str, Any]] = parse_campaign_brief,
+) -> Dict[str, Any]:
+    """Enrich an existing campaign using pasted text/screenshot or a Discord channel URL."""
+    existing = clipper_store.get_campaign(campaign_id, db_path=db_path)
+    if not existing:
+        raise ValueError("Campaign tidak ditemukan.")
+
+    clean_text = (raw_text or "").strip()
+    clean_discord = (discord_url or "").strip()
+    has_image = bool(image_b64 and str(image_b64).strip())
+
+    if not clean_text and not has_image:
+        if not clean_discord:
+            raise ValueError("Isi teks brief, screenshot, atau URL channel Discord terlebih dahulu.")
+        validated_discord = validate_sync_url(clean_discord, clean_discord)
+        if fetch_snapshot_fn is None and not _is_discord_channel_url(validated_discord):
+            return {
+                "status": "error",
+                "campaign": existing,
+                "message": (
+                    "URL harus berupa link channel/pesan Discord (https://discord.com/channels/...). "
+                    "Jika baru punya link invite discord.gg, buka dulu di Discord lalu salin URL channelnya."
+                ),
+            }
+        target_profile = Path(profile_dir) if profile_dir is not None else PLAYWRIGHT_PROFILE_DIR
+        if fetch_snapshot_fn is None and not is_playwright_installed():
+            return {
+                "status": "playwright_missing",
+                "campaign": existing,
+                "message": f"Playwright belum terpasang di backend. Jalankan: {INSTALL_HINT}",
+                "install_hint": INSTALL_HINT,
+            }
+        if not _browser_lock.acquire(blocking=False):
+            return {
+                "status": "busy",
+                "campaign": existing,
+                "message": "Profil browser masih dipakai sesi Login Browser atau sync lain.",
+            }
+        try:
+            meta = _resolve_platform_meta("discord")
+            fetcher = fetch_snapshot_fn or _fetch_discord_channel_snapshot
+            snapshot = fetcher(meta, validated_discord, target_profile, max_items=10)
+        except Exception as exc:
+            return {
+                "status": "error",
+                "campaign": existing,
+                "message": f"Gagal membaca channel Discord: {exc}",
+            }
+        finally:
+            _browser_lock.release()
+
+        final_url = str(snapshot.get("final_url") or validated_discord)
+        page_title = str(snapshot.get("title") or "")
+        body_text = str(snapshot.get("body_text") or "")
+        blocked = detect_access_block(final_url, page_title, body_text)
+        if blocked:
+            return {
+                "status": blocked["status"],
+                "campaign": existing,
+                "message": blocked["reason"],
+            }
+        if not body_text.strip():
+            return {
+                "status": "empty",
+                "campaign": existing,
+                "message": "Tidak ada pesan yang terbaca di channel Discord tersebut.",
+            }
+        clean_text = body_text
+        if not existing.get("discord_url") or _is_discord_channel_url(validated_discord):
+            existing = {**existing, "discord_url": validated_discord}
+
+    parsed = llm_parser_fn(
+        raw_text=clean_text,
+        image_b64=image_b64,
+        platform_hint=existing.get("platform") or "discord",
+        config=config,
+    )
+    if clean_discord and not parsed.get("discord_url"):
+        parsed["discord_url"] = clean_discord
+    parsed["platform"] = existing.get("platform") or parsed.get("platform") or "lainnya"
+    if str(existing.get("title") or "").strip() and existing.get("title") != "Campaign Tanpa Judul":
+        parsed["title"] = existing["title"]
+    merged = _merge_synced_with_existing(parsed, existing, prefer_longer_raw_brief=True)
+    if clean_discord and _is_discord_channel_url(clean_discord):
+        merged["discord_url"] = clean_discord
+
+    updated = clipper_store.update_campaign(campaign_id, merged, db_path=db_path)
+    if not updated:
+        raise ValueError("Gagal memperbarui campaign setelah ekstraksi brief.")
+    updated["brief_readiness"] = compute_brief_readiness(updated)
+    return {
+        "status": "ok",
+        "campaign": updated,
+        "message": f"Brief '{updated['title']}' berhasil dilengkapi.",
     }

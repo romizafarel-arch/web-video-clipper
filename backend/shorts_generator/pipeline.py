@@ -134,6 +134,7 @@ def _analyze_local(
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
     cookies_path: Optional[str] = None,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Download, transcribe and rank highlights. Renders nothing."""
     from .local.downloader import download_youtube_local
@@ -190,6 +191,7 @@ def _analyze_local(
         framing_mode=framing_mode,
         media_path=source_path,
         viewer_signals=viewer_signals,
+        campaign_brief=campaign_brief,
     )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
@@ -216,11 +218,16 @@ def _render_local(
     gaming_layout: Optional[str] = None,
     enable_sfx: bool = True,
     remove_silence: bool = False,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Crop the top highlights from an already-analyzed source, then clean up."""
     from .local.clipper import crop_highlights_local
 
-    top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
+    top = sorted(
+        all_highlights,
+        key=lambda h: (0 if h.get("brief_duration_warning") else 1, int(h.get("score", 0))),
+        reverse=True,
+    )[:num_clips]
     log_job_message(f"[pipeline/local] cropping {len(top)} of {len(all_highlights)} candidates into {out_dir}", job_ctx=job_ctx)
 
     if job_ctx is not None and hasattr(job_ctx, "pipeline_context"):
@@ -306,6 +313,7 @@ def _run_local(
     gaming_layout: Optional[str] = None,
     enable_sfx: bool = True,
     remove_silence: bool = False,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     import uuid
     from datetime import datetime
@@ -329,6 +337,7 @@ def _run_local(
         job_ctx=job_ctx,
         framing_mode=framing_mode,
         cookies_path=cookies_path,
+        campaign_brief=campaign_brief,
     )
     return _render_local(
         analysis["source_path"],
@@ -364,6 +373,7 @@ def analyze_shorts(
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
     cookies_path: Optional[str] = None,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Run the local pipeline up to highlight ranking and persist it for a later render.
 
@@ -383,6 +393,7 @@ def analyze_shorts(
         job_ctx=job_ctx,
         framing_mode=framing_mode,
         cookies_path=cookies_path,
+        campaign_brief=campaign_brief,
     )
     source_path = os.path.abspath(analysis["source_path"])
     campaign_id = None
@@ -440,6 +451,7 @@ def render_analyzed_shorts(
     gaming_layout: Optional[str] = None,
     enable_sfx: bool = True,
     remove_silence: bool = False,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Render the picked highlights of a prior ``analyze_shorts`` run. No download or transcription."""
     import os
@@ -478,6 +490,7 @@ def _run_api(
     download_format: str,
     language: Optional[str],
     job_ctx: Optional[Any] = None,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
         job_ctx.check_cancellation_or_timeout()
@@ -504,12 +517,17 @@ def _run_api(
         llm_fn=call_muapi_llm,
         job_ctx=job_ctx,
         viewer_signals=viewer_signals,
+        campaign_brief=campaign_brief,
     )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator returned zero clips.")
 
-    top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
+    top = sorted(
+        all_highlights,
+        key=lambda h: (0 if h.get("brief_duration_warning") else 1, int(h.get("score", 0))),
+        reverse=True,
+    )[:num_clips]
     log_job_message(f"[pipeline] cropping {len(top)} of {len(all_highlights)} candidates", job_ctx=job_ctx)
 
     if job_ctx is not None and hasattr(job_ctx, "check_cancellation_or_timeout"):
@@ -553,6 +571,7 @@ def generate_shorts(
     gaming_layout: Optional[str] = None,
     enable_sfx: bool = True,
     remove_silence: bool = False,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Run the full pipeline and return a structured result.
 
@@ -607,7 +626,16 @@ def generate_shorts(
             gaming_layout=gaming_layout,
         enable_sfx=enable_sfx,
         remove_silence=remove_silence,
+        campaign_brief=campaign_brief,
         )
     if mode == "api":
-        return _run_api(youtube_url, num_clips, aspect_ratio, download_format, language, job_ctx=job_ctx)
+        return _run_api(
+            youtube_url,
+            num_clips,
+            aspect_ratio,
+            download_format,
+            language,
+            job_ctx=job_ctx,
+            campaign_brief=campaign_brief,
+        )
     raise ValueError(f"Unknown mode: {mode!r}. Use 'api' or 'local'.")

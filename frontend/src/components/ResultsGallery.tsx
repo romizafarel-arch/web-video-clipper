@@ -20,6 +20,7 @@ export const ResultsGallery: FC<ResultsGalleryProps> = ({
 }) => {
   const [editingClip, setEditingClip] = useState<EditableClip | null>(null);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [previewingIndex, setPreviewingIndex] = useState<number | null>(null);
   const shortsList = result.shorts || [];
 
   if (shortsList.length === 0) {
@@ -167,19 +168,37 @@ export const ResultsGallery: FC<ResultsGalleryProps> = ({
                   return (
                     <div className={`relative w-full ${aspectClass} bg-black rounded-lg overflow-hidden border border-zinc-800 flex items-center justify-center`}>
                       {videoSrc ? (
-                        <video
-                          key={videoSrc}
-                          controls
-                          playsInline
-                          preload="metadata"
-                          className="w-full h-full object-contain"
-                        >
-                          <source src={videoSrc} type="video/mp4" />
-                          {short.vtt_url && (
-                            <track src={short.vtt_url} kind="subtitles" srcLang="id" label="Subtitles" default />
-                          )}
-                          Browser tidak mendukung video HTML5.
-                        </video>
+                        previewingIndex === idx ? (
+                          <video
+                            key={videoSrc}
+                            controls
+                            autoPlay
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-contain"
+                          >
+                            <source src={videoSrc} type="video/mp4" />
+                            {short.vtt_url && (
+                              <track src={short.vtt_url} kind="subtitles" srcLang="id" label="Subtitles" default />
+                            )}
+                            Browser tidak mendukung video HTML5.
+                          </video>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewingIndex(idx)}
+                            aria-label={`Putar pratinjau ${short.title || `Klip #${idx + 1}`}`}
+                            className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-950 text-zinc-300 hover:text-white hover:bg-zinc-900/90 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                          >
+                            <span className="w-11 h-11 rounded-full bg-violet-600 text-white flex items-center justify-center shadow-md">
+                              <Play className="w-5 h-5 ml-0.5 fill-white" />
+                            </span>
+                            <span className="font-mono text-xs text-zinc-200">
+                              {formatSeconds(short.start_time)} - {formatSeconds(short.end_time)}
+                            </span>
+                            <span className="text-[11px] text-zinc-400">Klik untuk putar</span>
+                          </button>
+                        )
                       ) : (
                         <div className="p-4 text-center text-xs text-rose-400 space-y-1">
                           <p className="font-semibold">File video tidak tersedia.</p>

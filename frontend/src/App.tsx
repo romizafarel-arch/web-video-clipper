@@ -12,6 +12,9 @@ const StudioWorkspace = lazy(() =>
 const CampaignHubView = lazy(() =>
   import('./components/CampaignHubView').then((m) => ({ default: m.CampaignHubView }))
 );
+const ProfileHubView = lazy(() =>
+  import('./components/ProfileHubView').then((m) => ({ default: m.ProfileHubView }))
+);
 const HistoryModal = lazy(() =>
   import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal }))
 );
@@ -556,6 +559,23 @@ export function App() {
                 </Button>
               </div>
             )}
+          </div>
+        ) : viewMode === 'profile' ? (
+          <div className="w-full animate-in fade-in duration-200">
+            <Suspense fallback={<div className="py-16 text-center text-sm text-zinc-400">Memuat Profil &amp; Sosmed...</div>}>
+              <ProfileHubView
+                config={config}
+                onConfigUpdated={(newConfig) => setConfig(newConfig)}
+                onUseCampaign={handleSelectCampaignForWork}
+                onOpenCampaignHub={() => setViewMode('campaigns')}
+                onOpenClipInStudio={(clip, sessionClips) => {
+                  setSelectedClip(clip);
+                  setActiveClipList(sessionClips && sessionClips.length > 0 ? sessionClips : [clip]);
+                  setViewMode('studio');
+                }}
+                onOpenSettings={() => setIsSettingsOpen(true)}
+              />
+            </Suspense>
           </div>
         ) : (
           <div className="w-full animate-in fade-in duration-200">

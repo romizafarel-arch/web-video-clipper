@@ -49,7 +49,7 @@ export const Header: FC<HeaderProps> = ({
 
         <nav
           aria-label="Langkah"
-          className="order-last sm:order-none w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 sm:gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
+          className="order-last sm:order-none w-full sm:w-auto grid grid-cols-4 sm:flex items-center gap-1 sm:gap-1.5 rounded-full border border-white/10 bg-[rgba(21,21,32,0.65)] p-1"
         >
           <button
             type="button"
@@ -80,6 +80,15 @@ export const Header: FC<HeaderProps> = ({
           >
             <span className="hidden font-mono text-[11px] sm:inline">03</span>
             <span>Studio</span>
+          </button>
+          <button
+            type="button"
+            aria-current={view === 'profile' ? 'page' : undefined}
+            onClick={() => onChangeView('profile')}
+            className={stepClass(view === 'profile')}
+          >
+            <span className="hidden font-mono text-[11px] sm:inline">04</span>
+            <span>Profil</span>
           </button>
         </nav>
 

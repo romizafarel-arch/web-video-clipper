@@ -180,15 +180,15 @@ export const SettingsModal: FC<SettingsModalProps> = ({
     if (!isOpen) return;
     const handleMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; success?: boolean; message?: string } | null;
-      if (!data || data.type !== 'tiktok-oauth-result') return;
+      if (!data || (data.type !== 'tiktok-oauth-result' && data.type !== 'youtube-oauth-result')) return;
       if (data.success) {
-        toast.success(data.message || 'Akun TikTok berhasil dihubungkan.');
+        toast.success(data.message || 'Akun media sosial berhasil dihubungkan.');
         setPendingAuthUrl(null);
         setNewAccountLabel('');
         setNewAccountNiche('');
         void loadSocialState();
       } else {
-        toast.error(data.message || 'Otorisasi TikTok gagal.');
+        toast.error(data.message || 'Otorisasi media sosial gagal.');
       }
     };
     window.addEventListener('message', handleMessage);
@@ -448,7 +448,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                   placeholder={config?.gemini_key_masked || 'AIzaSy...'}
                   value={geminiKey}
                   onChange={(e) => setGeminiKey(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 font-mono"
+                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 font-mono"
                 />
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                   <ShieldCheck className={`w-3.5 h-3.5 ${config?.has_gemini_key ? 'text-emerald-400' : 'text-slate-500'}`} aria-hidden="true" />
@@ -480,7 +480,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                   placeholder={config?.openai_key_masked || 'sk-...'}
                   value={openaiKey}
                   onChange={(e) => setOpenaiKey(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 font-mono"
+                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 font-mono"
                 />
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                   <ShieldCheck className={`w-3.5 h-3.5 ${config?.has_openai_key ? 'text-emerald-400' : 'text-slate-500'}`} aria-hidden="true" />
@@ -501,7 +501,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                   placeholder="https://api.openai.com/v1 atau proxy kustom"
                   value={openaiBaseUrl}
                   onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 font-mono"
+                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 font-mono"
                 />
                 <p className="text-[11px] text-slate-400">
                   Kosongkan jika memakai endpoint default OpenAI.
@@ -530,7 +530,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                   placeholder={config?.muapi_key_masked || 'muapi-...'}
                   value={muapiKey}
                   onChange={(e) => setMuapiKey(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 font-mono"
+                  className="w-full h-11 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 font-mono"
                 />
               </div>
 
@@ -596,7 +596,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                         value={activeLlmModel}
                         onChange={(e) => setActiveLlmModel(e.target.value)}
                         placeholder={llmProvider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini'}
-                        className="w-full h-11 px-3 rounded-lg bg-zinc-950 border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 font-mono"
+                        className="w-full h-11 px-3 rounded-lg bg-zinc-950 border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 font-mono"
                       />
                     )}
                   </div>
@@ -683,7 +683,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                       value={tiktokClientKey}
                       onChange={(e) => setTiktokClientKey(e.target.value)}
                       placeholder={config?.tiktok_client_key_masked || 'sbaw... atau aw...'}
-                      className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-500 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                      className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-400 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                     />
                   </div>
                   <div className="space-y-1">
@@ -696,7 +696,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                       value={tiktokClientSecret}
                       onChange={(e) => setTiktokClientSecret(e.target.value)}
                       placeholder={config?.tiktok_client_secret_masked || 'Masukkan Client Secret'}
-                      className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-500 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                      className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-400 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                     />
                   </div>
                 </div>
@@ -711,7 +711,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                     value={tiktokRedirectUri}
                     onChange={(e) => setTiktokRedirectUri(e.target.value)}
                     placeholder="Kosongkan untuk otomatis memakai URL tunnel cloudflared"
-                    className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-500 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                    className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-400 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                   />
                 </div>
 
@@ -911,7 +911,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                         value={newAccountLabel}
                         onChange={(e) => setNewAccountLabel(e.target.value)}
                         placeholder="Misal: Clipper Utama"
-                        className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                        className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                       />
                     </div>
                     <div className="space-y-1">
@@ -924,7 +924,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                         value={newAccountNiche}
                         onChange={(e) => setNewAccountNiche(e.target.value)}
                         placeholder="Misal: Podcast, Gaming"
-                        className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                        className="w-full h-11 px-3 rounded-lg bg-[#060609] border border-white/10 text-xs text-white placeholder-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                       />
                     </div>
                   </div>
@@ -962,9 +962,9 @@ export const SettingsModal: FC<SettingsModalProps> = ({
               </section>
 
               <section className="rounded-xl border border-white/10 bg-[#0b0b12] p-3.5 text-xs text-slate-300 space-y-1">
-                <p className="font-semibold text-slate-200">Instagram Reels (Tanpa Graph API)</p>
+                <p className="font-semibold text-slate-200">YouTube Shorts &amp; Instagram Reels</p>
                 <p className="text-slate-400">
-                  Integrasi IG Graph API dilewati sementara karena mewajibkan akun Business/Creator tertaut ke Facebook Page. Gunakan fitur QR Transfer ke HP di tab Publish Studio untuk kirim MP4 dan caption langsung ke ponsel.
+                  Kredensial Google OAuth untuk YouTube Shorts dan pencocokan niche campaign tersedia lengkap di kanvas <strong className="text-white">04 Profil</strong>. Untuk Instagram Reels, gunakan fitur QR Transfer ke HP di tab Publish Studio atau 04 Profil.
                 </p>
               </section>
             </div>

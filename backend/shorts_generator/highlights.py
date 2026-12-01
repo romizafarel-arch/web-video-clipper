@@ -271,6 +271,73 @@ def chunk_transcript(transcript: Dict) -> List[Dict]:
     return chunks
 
 
+def _build_campaign_hint(campaign_brief: Optional[Dict[str, Any]]) -> str:
+    """Format campaign duration and forbidden rules as an explicit LLM constraint block."""
+    if not isinstance(campaign_brief, dict):
+        return ""
+    lines: List[str] = []
+    min_d = _coerce_int(campaign_brief.get("min_duration_sec"), default=0)
+    max_d = _coerce_int(campaign_brief.get("max_duration_sec"), default=0)
+    if min_d > 0 and max_d > 0:
+        lines.append(f"- Strict duration requirement: EVERY clip must be between {min_d} and {max_d} seconds.")
+    elif min_d > 0:
+        lines.append(f"- Strict duration requirement: EVERY clip must be at least {min_d} seconds long.")
+    elif max_d > 0:
+        lines.append(f"- Strict duration requirement: EVERY clip must be at most {max_d} seconds long.")
+
+    forbidden = str(campaign_brief.get("forbidden_rules") or "").strip()
+    if forbidden:
+        lines.append(f"- Forbidden rules (DO NOT pick segments that violate these): {forbidden}")
+
+    if not lines:
+        return ""
+    title = str(campaign_brief.get("title") or "").strip()
+    header = f"CAMPAIGN BRIEF CONSTRAINTS ({title}):" if title else "CAMPAIGN BRIEF CONSTRAINTS:"
+    return "\n\n" + header + "\n" + "\n".join(lines)
+
+
+def _prioritize_by_campaign_duration(
+    highlights: List[Dict],
+    campaign_brief: Optional[Dict[str, Any]],
+    job_ctx: Optional[Any] = None,
+) -> List[Dict]:
+    """Keep duration-compliant candidates first without discarding all clips if none match."""
+    if not isinstance(campaign_brief, dict) or not highlights:
+        return highlights
+    min_d = _coerce_int(campaign_brief.get("min_duration_sec"), default=0)
+    max_d = _coerce_int(campaign_brief.get("max_duration_sec"), default=0)
+    if min_d <= 0 and max_d <= 0:
+        return highlights
+
+    compliant: List[Dict] = []
+    non_compliant: List[Dict] = []
+    for h in highlights:
+        dur = float(h.get("end_time", 0.0)) - float(h.get("start_time", 0.0))
+        too_short = min_d > 0 and dur < (min_d - 0.5)
+        too_long = max_d > 0 and dur > (max_d + 0.5)
+        if not too_short and not too_long:
+            compliant.append(h)
+        else:
+            bound_label = f"{min_d if min_d > 0 else 0}-{max_d if max_d > 0 else 'bebas'}s"
+            non_compliant.append({
+                **h,
+                "brief_duration_warning": f"Durasi klip {dur:.0f}s di luar batas brief ({bound_label}).",
+            })
+
+    if compliant:
+        log_job_message(
+            f"[highlights] {len(compliant)}/{len(highlights)} kandidat sesuai durasi brief ({min_d or 0}-{max_d or 'inf'}s).",
+            job_ctx=job_ctx,
+        )
+        return compliant + non_compliant
+
+    log_job_message(
+        f"[highlights/warning] 0/{len(highlights)} kandidat masuk durasi brief ({min_d or 0}-{max_d or 'inf'}s); mempertahankan kandidat terbaik untuk trim manual.",
+        job_ctx=job_ctx,
+    )
+    return non_compliant
+
+
 def call_highlight_api(
     transcript_text: str,
     content_info: Dict,
@@ -281,6 +348,7 @@ def call_highlight_api(
     job_ctx: Optional[Any] = None,
     framing_mode: str = "podcast",
     viewer_hint: str = "",
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     # Ask for ~2× the user's target so dedupe has headroom, but cap so the model
     # doesn't have to generate a huge JSON payload (which times out gpt-5-mini).
@@ -289,7 +357,8 @@ def call_highlight_api(
 
     if is_gaming:
         natural_max = max(2 if is_chunk else 3, int(duration / 45))
-        min_clips = min(target, natural_max, 10)
+        cap = max(10, min(num_clips + 2, 12))
+        min_clips = min(target, natural_max, cap)
         system = GAMING_HIGHLIGHT_SYSTEM_PROMPT.format(
             virality_criteria=GAMING_VIRALITY_CRITERIA,
             content_type="gaming" if str(content_info.get("content_type", "")).lower() == "gaming" else content_info.get("content_type", "other"),
@@ -298,14 +367,16 @@ def call_highlight_api(
         )
     else:
         natural_max = max(2 if is_chunk else 3, int(duration / 90))
-        min_clips = min(target, natural_max, 8)
+        cap = max(8, min(num_clips + 2, 12))
+        min_clips = min(target, natural_max, cap)
         system = HIGHLIGHT_SYSTEM_PROMPT.format(
             virality_criteria=VIRALITY_CRITERIA,
             content_type=content_info.get("content_type", "other"),
             density=content_info.get("density", "medium"),
             num_clips_instruction=f"Generate at least {min_clips} highlights",
         )
-    base_prompt = f"{system}\n\nTranscript:\n{transcript_text}{viewer_hint}"
+    campaign_hint = _build_campaign_hint(campaign_brief)
+    base_prompt = f"{system}{campaign_hint}\n\nTranscript:\n{transcript_text}{viewer_hint}"
     prompt = base_prompt
     last_error = "unknown"
 
@@ -395,6 +466,7 @@ def get_highlights(
     framing_mode: str = "podcast",
     media_path: Optional[str] = None,
     viewer_signals: Optional[Dict] = None,
+    campaign_brief: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Main entry point — returns {highlights: [...]} sorted by score.
 
@@ -425,7 +497,7 @@ def get_highlights(
             text = build_transcript_text(chunk)
             log_job_message(f"[highlights] chunk {i + 1}/{len(chunks)} (offset {offset:.0f}s, dur {chunk['duration']:.0f}s)", job_ctx=job_ctx)
             hint = build_viewer_hint(viewer_signals, offset=offset, window=float(chunk["duration"]))
-            result = call_highlight_api(text, content_info, chunk["duration"], num_clips=num_clips, is_chunk=True, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint)
+            result = call_highlight_api(text, content_info, chunk["duration"], num_clips=num_clips, is_chunk=True, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint, campaign_brief=campaign_brief)
             for h in result.get("highlights", []):
                 h["start_time"] = round(float(h["start_time"]) + offset, 2)
                 h["end_time"] = round(float(h["end_time"]) + offset, 2)
@@ -435,7 +507,7 @@ def get_highlights(
     else:
         text = build_transcript_text(transcript)
         hint = build_viewer_hint(viewer_signals)
-        result = call_highlight_api(text, content_info, duration, num_clips=num_clips, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint)
+        result = call_highlight_api(text, content_info, duration, num_clips=num_clips, llm_fn=llm_fn, job_ctx=job_ctx, framing_mode=framing_mode, viewer_hint=hint, campaign_brief=campaign_brief)
         raw_candidates = result.get("highlights", [])
         clean_candidates = _filter_untrusted_highlights(raw_candidates, untrusted_spans, job_ctx=job_ctx)
         highlights = dedupe_highlights(clean_candidates)
@@ -452,4 +524,5 @@ def get_highlights(
     if viewer_signals:
         highlights = apply_viewer_signals(highlights, viewer_signals, job_ctx=job_ctx)
 
-    return {"highlights": finalize_scores(highlights)}
+    finalized = finalize_scores(highlights)
+    return {"highlights": _prioritize_by_campaign_duration(finalized, campaign_brief, job_ctx=job_ctx)}

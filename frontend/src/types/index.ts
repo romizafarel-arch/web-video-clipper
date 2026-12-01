@@ -20,6 +20,11 @@ export interface AppConfig {
   tiktok_client_secret_masked?: string;
   tiktok_redirect_uri?: string;
   tiktok_scopes?: string;
+  has_youtube_credentials?: boolean;
+  youtube_client_id_masked?: string;
+  youtube_client_secret_masked?: string;
+  youtube_redirect_uri?: string;
+  youtube_scopes?: string;
 }
 
 export type FramingMode = 'podcast' | 'single' | 'center' | 'gaming' | 'dual';
@@ -521,7 +526,7 @@ export interface FontItem {
   url?: string;
 }
 
-export type AppViewMode = 'campaigns' | 'clipper' | 'studio';
+export type AppViewMode = 'campaigns' | 'clipper' | 'studio' | 'profile';
 
 export type CampaignPlatform =
   | 'motion_klip'
@@ -537,6 +542,55 @@ export type ProfitTier = 'green' | 'yellow' | 'red';
 
 export type CampaignStatus = 'active' | 'working' | 'completed' | 'archived';
 
+export type BriefReadiness = 'ready' | 'needs_brief';
+
+export interface CampaignPublishStats {
+  total: number;
+  draft: number;
+  queued: number;
+  published: number;
+  failed: number;
+}
+
+export type SubmissionPayoutStatus = 'pending' | 'approved' | 'paid' | 'rejected';
+
+export interface CampaignSubmissionStats {
+  submitted_count: number;
+  total_views: number;
+  estimated_payout_idr: number;
+  paid_idr: number;
+  pending_count: number;
+  approved_count: number;
+  paid_count: number;
+  rejected_count: number;
+}
+
+export interface CampaignSubmission {
+  id: string;
+  campaign_id: string;
+  publish_record_id: string | null;
+  platform: PublishPlatform;
+  post_url: string;
+  clip_title: string;
+  views_count: number;
+  payout_idr: number;
+  payout_status: SubmissionPayoutStatus;
+  notes: string;
+  submitted_at: string;
+  updated_at: string;
+}
+
+export interface CampaignSubmissionInput {
+  platform?: PublishPlatform;
+  post_url?: string;
+  clip_title?: string;
+  views_count?: number;
+  payout_idr?: number | null;
+  payout_status?: SubmissionPayoutStatus;
+  notes?: string;
+  publish_record_id?: string | null;
+}
+
 export interface Campaign {
   id: string;
   platform: CampaignPlatform;
@@ -544,10 +598,18 @@ export interface Campaign {
   title: string;
   creator_name: string;
   source_url: string;
+  campaign_url: string;
+  discord_url: string;
+  personal_notes: string;
   cpm_idr: number;
   total_budget_idr: number;
   remaining_budget_pct: number;
   budget_pct_known?: boolean;
+  prev_budget_pct?: number | null;
+  prev_budget_at?: string | null;
+  burn_rate_pct_per_hour?: number | null;
+  estimated_hours_to_empty?: number | null;
+  views_to_cap?: number | null;
   per_clip_cap_idr: number;
   competitor_count: number;
   deadline_at: string | null;
@@ -560,7 +622,10 @@ export interface Campaign {
   profit_score: number;
   profit_tier: ProfitTier;
   score_reasons: string[];
+  brief_readiness?: BriefReadiness;
   status: CampaignStatus;
+  publish_stats?: CampaignPublishStats;
+  submission_stats?: CampaignSubmissionStats;
   created_at: string;
   updated_at: string;
 }
@@ -572,6 +637,9 @@ export interface CampaignInput {
   title: string;
   creator_name?: string;
   source_url?: string;
+  campaign_url?: string;
+  discord_url?: string;
+  personal_notes?: string;
   cpm_idr: number;
   total_budget_idr?: number;
   remaining_budget_pct: number;
@@ -598,6 +666,9 @@ export interface CampaignParsePayload {
 export interface CampaignDraft extends CampaignInput {
   creator_name: string;
   source_url: string;
+  campaign_url: string;
+  discord_url: string;
+  personal_notes: string;
   total_budget_idr: number;
   per_clip_cap_idr: number;
   competitor_count: number;
@@ -611,6 +682,7 @@ export interface CampaignDraft extends CampaignInput {
   profit_score: number;
   profit_tier: ProfitTier;
   score_reasons: string[];
+  brief_readiness?: BriefReadiness;
 }
 
 export interface CampaignParseResponse {
@@ -618,7 +690,20 @@ export interface CampaignParseResponse {
   saved: boolean;
 }
 
-export type SyncPlatformId = 'motion_klip' | 'ternakklip';
+export interface CampaignEnrichPayload {
+  raw_text?: string;
+  image_base64?: string;
+  discord_url?: string;
+}
+
+export interface CampaignEnrichResponse {
+  status: CampaignSyncStatusCode;
+  campaign: Campaign;
+  message: string;
+  install_hint?: string;
+}
+
+export type SyncPlatformId = 'motion_klip' | 'ternakklip' | 'discord';
 
 export type CampaignSyncStatusCode =
   | 'ok'
@@ -787,6 +872,12 @@ export interface SocialAccount {
   niche: string;
   external_user_id: string | null;
   username: string;
+  avatar_url?: string;
+  followers_count?: number;
+  video_count?: number;
+  likes_count?: number;
+  profile_synced_at?: string | null;
+  scopes?: string;
   token_expires_at: string | null;
   refresh_expires_at: string | null;
   is_default: boolean;
@@ -815,6 +906,41 @@ export interface TikTokAuthStartResponse {
   scopes: string;
   tunnel_url: string | null;
   expires_in_sec: number;
+}
+
+export interface YouTubeAuthStartResponse {
+  auth_url: string;
+  redirect_uri: string;
+  state: string;
+  scopes: string;
+  expires_in_sec: number;
+}
+
+export type YouTubePrivacyStatus = 'private' | 'unlisted' | 'public';
+
+export interface PublishYouTubePayload {
+  session_folder: string;
+  clip_index: number;
+  account_id?: string | null;
+  campaign_id?: string | null;
+  title?: string;
+  caption?: string;
+  hashtags?: string[];
+  privacy_status?: YouTubePrivacyStatus;
+}
+
+export interface PublishYouTubeResponse {
+  success: boolean;
+  video_id: string;
+  watch_url: string;
+  privacy_status: YouTubePrivacyStatus;
+  title: string;
+  account_id: string;
+  account_label: string;
+  username: string;
+  uploaded_bytes: number;
+  message: string;
+  draft: PublishDraft;
 }
 
 export interface PublishTikTokDraftPayload {

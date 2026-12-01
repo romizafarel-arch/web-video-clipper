@@ -21,9 +21,10 @@ from shorts_generator.tunnel_manager import TunnelManager
 
 
 class _DummyResponse:
-    def __init__(self, status_code: int = 200, json_body: Any = None):
+    def __init__(self, status_code: int = 200, json_body: Any = None, headers: Dict[str, str] | None = None):
         self.status_code = status_code
         self._json = json_body
+        self.headers = headers or {}
 
     def json(self) -> Any:
         if isinstance(self._json, Exception):
@@ -424,3 +425,215 @@ def test_flask_qr_transfer_and_external_tunnel_guard(tmp_path: Path, monkeypatch
     assert pub_body["success"] is True
     assert pub_body["draft"]["publish_status"] == "published"
     assert pub_body["draft"]["remote_publish_id"] == "v_inbox_999"
+
+
+def test_youtube_oauth_profile_sync_and_shorts_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = tmp_path / "yt_social.db"
+    clipper_store.init_db(db)
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_ID", "yt_client_123")
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_SECRET", "yt_secret_456")
+    monkeypatch.setattr(cfg, "YOUTUBE_REDIRECT_URI", "")
+
+    start = social_publisher.start_youtube_oauth(
+        label="Channel Utama",
+        niche="podcast, finance",
+        local_base_url="http://127.0.0.1:5001",
+    )
+    parsed = urlparse(start["auth_url"])
+    qs = parse_qs(parsed.query)
+    assert qs["client_id"][0] == "yt_client_123"
+    assert qs["redirect_uri"][0] == "http://127.0.0.1:5001/api/social/youtube/callback"
+    assert qs["code_challenge_method"][0] == "S256"
+    assert qs["access_type"][0] == "offline"
+
+    fake_http = _FakeHttpClient()
+    fake_http.post_queue.append(
+        _DummyResponse(
+            200,
+            {
+                "access_token": "yt_acc_1",
+                "refresh_token": "yt_ref_1",
+                "expires_in": 3600,
+                "scope": "https://www.googleapis.com/auth/youtube.upload",
+            },
+        )
+    )
+    fake_http.get_queue.append(
+        _DummyResponse(
+            200,
+            {
+                "items": [
+                    {
+                        "id": "UC_channel_abc",
+                        "snippet": {
+                            "title": "Romi Clips",
+                            "customUrl": "@romiclips",
+                            "thumbnails": {"medium": {"url": "https://yt.gg/avatar.jpg"}},
+                        },
+                        "statistics": {"subscriberCount": "12400", "videoCount": "42"},
+                    }
+                ]
+            },
+        )
+    )
+
+    saved = social_publisher.complete_youtube_oauth(
+        code="auth_code_yt",
+        state=start["state"],
+        db_path=db,
+        http_client=fake_http,
+    )
+    assert saved["platform"] == "youtube"
+    assert saved["username"] == "@romiclips"
+    assert saved["avatar_url"] == "https://yt.gg/avatar.jpg"
+    assert saved["followers_count"] == 12400
+    assert saved["video_count"] == 42
+    assert saved["niche"] == "podcast, finance"
+    assert saved["profile_synced_at"] is not None
+
+    # Sync profile updates stats
+    fake_http.get_queue.append(
+        _DummyResponse(
+            200,
+            {
+                "items": [
+                    {
+                        "id": "UC_channel_abc",
+                        "snippet": {"title": "Romi Clips", "customUrl": "@romiclips"},
+                        "statistics": {"subscriberCount": "13000", "videoCount": "45"},
+                    }
+                ]
+            },
+        )
+    )
+    synced = social_publisher.sync_social_account_profile(saved["id"], db_path=db, http_client=fake_http)
+    assert synced["followers_count"] == 13000
+    assert synced["video_count"] == 45
+
+    # Upload Shorts via Resumable Upload
+    clip_file = tmp_path / "short_01.mp4"
+    clip_file.write_bytes(b"video_payload_bytes")
+    fake_http.post_queue.append(
+        _DummyResponse(
+            200,
+            {},
+            headers={"Location": "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=up_789"},
+        )
+    )
+    fake_http.put_queue.append(_DummyResponse(200, {"id": "yt_vid_999"}))
+
+    up_res = social_publisher.publish_video_to_youtube_shorts(
+        video_path=clip_file,
+        title="Clip Podcast Viral",
+        description="Momen paling gokil",
+        hashtags=["#podcast"],
+        privacy_status="unlisted",
+        account_id=saved["id"],
+        db_path=db,
+        http_client=fake_http,
+    )
+    assert up_res["video_id"] == "yt_vid_999"
+    assert up_res["watch_url"] == "https://www.youtube.com/shorts/yt_vid_999"
+    assert up_res["privacy_status"] == "unlisted"
+
+    init_call = [c for c in fake_http.calls if c["method"] == "POST" and "upload/youtube" in c["url"]][0]
+    assert "#Shorts" in init_call["json"]["snippet"]["description"]
+    assert init_call["json"]["status"]["privacyStatus"] == "unlisted"
+
+
+def test_tiktok_profile_sync_graceful_stats_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = tmp_path / "tt_sync.db"
+    clipper_store.init_db(db)
+    monkeypatch.setattr(cfg, "TIKTOK_CLIENT_KEY", "tt_key")
+    monkeypatch.setattr(cfg, "TIKTOK_CLIENT_SECRET", "tt_sec")
+
+    acc = clipper_store.upsert_social_account(
+        {
+            "platform": "tiktok",
+            "label": "TT Sandbox",
+            "username": "old_name",
+            "external_user_id": "open_1",
+            "access_token": "tok_1",
+            "refresh_token": "ref_1",
+            "token_expires_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+        },
+        db_path=db,
+    )
+    fake_http = _FakeHttpClient()
+    # First call (with stats) fails scope; second call (basic fields) succeeds
+    fake_http.get_queue.append(_DummyResponse(400, {"error": {"code": "scope_not_authorized"}}))
+    fake_http.get_queue.append(
+        _DummyResponse(
+            200,
+            {
+                "data": {
+                    "user": {
+                        "open_id": "open_1",
+                        "username": "new_tt_user",
+                        "display_name": "New TT",
+                    }
+                }
+            },
+        )
+    )
+    synced = social_publisher.sync_social_account_profile(acc["id"], db_path=db, http_client=fake_http)
+    assert synced["username"] == "new_tt_user"
+    assert synced["profile_synced_at"] is not None
+
+
+def test_flask_youtube_publish_and_records_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = tmp_path / "flask_yt.db"
+    out_dir = tmp_path / "output"
+    session_dir = out_dir / "sess_yt_01"
+    session_dir.mkdir(parents=True)
+    clip_file = session_dir / "short_01.mp4"
+    clip_file.write_bytes(b"\x00\x00\x00\x18ftypmp42yt_bytes")
+
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", db)
+    monkeypatch.setattr(web_app, "OUTPUT_DIR", out_dir)
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_ID", "yt_cid_123456")
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_SECRET", "yt_csec_7890")
+    clipper_store.init_db(db)
+
+    client = web_app.app.test_client()
+
+    cfg_res = client.get("/api/config")
+    assert cfg_res.status_code == 200
+    cfg_json = cfg_res.get_json()
+    assert cfg_json["has_youtube_credentials"] is True
+    assert "yt_c" in cfg_json["youtube_client_id_masked"]
+
+    mock_yt_res = {
+        "video_id": "yt_short_888",
+        "watch_url": "https://www.youtube.com/shorts/yt_short_888",
+        "privacy_status": "private",
+        "title": "Klip Test #Shorts",
+        "account_id": "yt_acc_1",
+        "account_label": "Romi Clips",
+        "username": "@romiclips",
+        "uploaded_bytes": clip_file.stat().st_size,
+        "message": "Video berhasil diunggah ke YouTube Shorts (private).",
+    }
+    with patch("web_app.publish_video_to_youtube_shorts", return_value=mock_yt_res):
+        pub_res = client.post(
+            "/api/publish/youtube",
+            json={
+                "session_folder": "sess_yt_01",
+                "clip_index": 1,
+                "title": "Klip Test",
+                "caption": "Cek shorts ini",
+                "hashtags": ["#podcast"],
+                "privacy_status": "private",
+            },
+        )
+    assert pub_res.status_code == 200
+    pub_body = pub_res.get_json()
+    assert pub_body["success"] is True
+    assert pub_body["draft"]["platform"] == "youtube"
+    assert pub_body["draft"]["remote_publish_id"] == "yt_short_888"
+
+    rec_res = client.get("/api/publish-records")
+    assert rec_res.status_code == 200
+    rec_body = rec_res.get_json()
+    assert rec_body["total"] == 1
+    assert rec_body["records"][0]["remote_publish_id"] == "yt_short_888"

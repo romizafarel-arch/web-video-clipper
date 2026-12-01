@@ -31,20 +31,31 @@ if hasattr(sys.stderr, "reconfigure"):
 import shorts_generator.config as cfg
 from shorts_generator import cleanup_source_video, clipper_store, generate_shorts, muapi, report_error_to_reef_flow
 from shorts_generator.brief_checker import audit_clip_for_publish
-from shorts_generator.campaign_engine import calculate_profitability_score, parse_campaign_brief
+from shorts_generator.campaign_engine import (
+    calculate_profitability_score,
+    compute_brief_readiness,
+    parse_campaign_brief,
+    sanitize_http_url,
+)
 from shorts_generator.campaign_sync import (
+    enrich_campaign_brief,
     get_sync_status,
     open_login_browser,
     sync_campaigns_from_platform,
 )
 from shorts_generator.social_publisher import (
     complete_tiktok_oauth,
+    complete_youtube_oauth,
     create_qr_transfer,
     publish_video_to_tiktok_inbox,
+    publish_video_to_youtube_shorts,
     refresh_tiktok_token,
+    refresh_youtube_token,
     render_mobile_transfer_html,
     share_token_store,
     start_tiktok_oauth,
+    start_youtube_oauth,
+    sync_social_account_profile,
 )
 from shorts_generator.tunnel_manager import tunnel_manager
 from shorts_generator.sfx_manager import (
@@ -134,6 +145,14 @@ except Exception as _db_err:
 # In-memory jobs store and execution lock
 jobs: Dict[str, Dict[str, Any]] = {}
 generation_lock = threading.Lock()
+
+
+def _resolve_job_timeout(num_clips: int) -> float:
+    """Scale job timeout for larger clip batches (7-10 clips) while respecting explicit short timeouts."""
+    base_timeout = float(getattr(cfg, "JOB_TIMEOUT_SECONDS", 1800.0))
+    if num_clips <= 6 or base_timeout < 60.0:
+        return base_timeout
+    return max(base_timeout, min(3600.0, num_clips * 300.0))
 
 
 def get_active_job() -> Optional[Dict[str, Any]]:
@@ -606,6 +625,12 @@ def run_generation_job(job_id: str, params: Dict[str, Any]):
             jobs[job_id] = job_ctx.to_dict()
             _persist_job_metadata(job_ctx)
 
+            campaign_brief = (
+                clipper_store.get_campaign(params["campaign_id"])
+                if params.get("campaign_id")
+                else None
+            )
+
             if params.get("analyze_only"):
                 analysis = analyze_shorts(
                     youtube_url=params["url"],
@@ -617,6 +642,7 @@ def run_generation_job(job_id: str, params: Dict[str, Any]):
                     job_ctx=job_ctx,
                     framing_mode=params.get("framing_mode", "podcast"),
                     cookies_path=params.get("cookies_path"),
+                    campaign_brief=campaign_brief,
                 )
                 if params.get("campaign_id"):
                     analysis_path = job_dir / ANALYSIS_FILENAME
@@ -673,6 +699,7 @@ def run_generation_job(job_id: str, params: Dict[str, Any]):
                     cookies_path=params.get("cookies_path"),
                     enable_sfx=bool(params.get("enable_sfx", True)),
                     remove_silence=bool(params.get("remove_silence", False)),
+                    campaign_brief=campaign_brief,
                 )
 
             # Normalize clip paths to web-accessible URLs
@@ -1212,6 +1239,20 @@ def get_config():
         "tiktok_client_secret_masked": mask_key(getattr(cfg, "TIKTOK_CLIENT_SECRET", "")),
         "tiktok_redirect_uri": getattr(cfg, "TIKTOK_REDIRECT_URI", ""),
         "tiktok_scopes": getattr(cfg, "TIKTOK_SCOPES", "user.info.basic,video.upload"),
+        "has_youtube_credentials": bool(
+            getattr(cfg, "YOUTUBE_CLIENT_ID", "")
+            and getattr(cfg, "YOUTUBE_CLIENT_ID", "") != "your_youtube_client_id_here"
+            and getattr(cfg, "YOUTUBE_CLIENT_SECRET", "")
+            and getattr(cfg, "YOUTUBE_CLIENT_SECRET", "") != "your_youtube_client_secret_here"
+        ),
+        "youtube_client_id_masked": mask_key(getattr(cfg, "YOUTUBE_CLIENT_ID", "")),
+        "youtube_client_secret_masked": mask_key(getattr(cfg, "YOUTUBE_CLIENT_SECRET", "")),
+        "youtube_redirect_uri": getattr(cfg, "YOUTUBE_REDIRECT_URI", ""),
+        "youtube_scopes": getattr(
+            cfg,
+            "YOUTUBE_SCOPES",
+            "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+        ),
     })
 
 
@@ -1557,6 +1598,10 @@ def update_config():
         "TIKTOK_CLIENT_SECRET",
         "TIKTOK_REDIRECT_URI",
         "TIKTOK_SCOPES",
+        "YOUTUBE_CLIENT_ID",
+        "YOUTUBE_CLIENT_SECRET",
+        "YOUTUBE_REDIRECT_URI",
+        "YOUTUBE_SCOPES",
     ]
 
     # Pre-validate all configuration updates before writing .env or mutating in-memory config
@@ -1874,7 +1919,7 @@ def _start_generation(analyze_only: bool):
                 job_id=job_id,
                 url=url,
                 params=job_params,
-                timeout_seconds=getattr(cfg, "JOB_TIMEOUT_SECONDS", 1800.0),
+                timeout_seconds=_resolve_job_timeout(job_params["num_clips"]),
             )
         except JobConflictError as exc:
             return jsonify({"error": str(exc)}), 409
@@ -1982,7 +2027,7 @@ def api_render_session(folder_name: str):
                 job_id=job_id,
                 url=url,
                 params=job_params,
-                timeout_seconds=getattr(cfg, "JOB_TIMEOUT_SECONDS", 1800.0),
+                timeout_seconds=_resolve_job_timeout(job_params["num_clips"]),
             )
         except JobConflictError as exc:
             return jsonify({"error": str(exc)}), 409
@@ -3083,13 +3128,55 @@ def api_report_error():
     return jsonify({"status": "reported"}), 200
 
 
+def _campaign_llm_config_snapshot() -> Dict[str, Any]:
+    return {
+        "llm_provider": cfg.LLM_PROVIDER,
+        "gemini_model": cfg.GEMINI_MODEL,
+        "openai_model": cfg.OPENAI_MODEL,
+        "openai_base_url": cfg.OPENAI_BASE_URL,
+        "gemini_api_key": cfg.GEMINI_API_KEY,
+        "openai_api_key": cfg.OPENAI_API_KEY,
+    }
+
+
+_EMPTY_PUBLISH_STATS = {"total": 0, "draft": 0, "queued": 0, "published": 0, "failed": 0}
+_EMPTY_SUBMISSION_STATS = {
+    "submitted_count": 0,
+    "total_views": 0,
+    "estimated_payout_idr": 0,
+    "paid_idr": 0,
+    "pending_count": 0,
+    "approved_count": 0,
+    "paid_count": 0,
+    "rejected_count": 0,
+}
+
+
+def _hydrate_campaign(
+    item: Dict[str, Any],
+    publish_stats_map: Optional[Dict[str, Dict[str, int]]] = None,
+    submission_stats_map: Optional[Dict[str, Dict[str, int]]] = None,
+) -> Dict[str, Any]:
+    item.update(calculate_profitability_score(item))
+    item["brief_readiness"] = compute_brief_readiness(item)
+    cid = str(item.get("id") or "").strip()
+    if cid:
+        p_map = publish_stats_map if publish_stats_map is not None else clipper_store.get_campaign_publish_stats()
+        s_map = submission_stats_map if submission_stats_map is not None else clipper_store.get_campaign_submission_stats()
+        item["publish_stats"] = dict(p_map.get(cid, _EMPTY_PUBLISH_STATS))
+        item["submission_stats"] = dict(s_map.get(cid, _EMPTY_SUBMISSION_STATS))
+    return item
+
+
 @app.route("/api/campaigns", methods=["GET"])
 def api_list_campaigns():
     status = request.args.get("status")
     platform = request.args.get("platform")
     items = clipper_store.list_campaigns(status=status, platform=platform)
+    stats_map = clipper_store.get_campaign_publish_stats()
+    sub_stats_map = clipper_store.get_campaign_submission_stats()
     for item in items:
-        item.update(calculate_profitability_score(item))
+        _hydrate_campaign(item, publish_stats_map=stats_map, submission_stats_map=sub_stats_map)
     items.sort(key=lambda c: (c.get("profit_score", 0), c.get("updated_at") or ""), reverse=True)
     return jsonify({"campaigns": items, "total": len(items)})
 
@@ -3105,15 +3192,7 @@ def api_parse_campaign():
     if image_base64 is not None and not isinstance(image_base64, str):
         return jsonify({"error": "Nilai 'image_base64' harus berupa teks base64."}), 400
     platform_hint = str(data.get("platform_hint") or "")
-
-    config_snapshot = {
-        "llm_provider": cfg.LLM_PROVIDER,
-        "gemini_model": cfg.GEMINI_MODEL,
-        "openai_model": cfg.OPENAI_MODEL,
-        "openai_base_url": cfg.OPENAI_BASE_URL,
-        "gemini_api_key": cfg.GEMINI_API_KEY,
-        "openai_api_key": cfg.OPENAI_API_KEY,
-    }
+    config_snapshot = _campaign_llm_config_snapshot()
 
     try:
         parsed = parse_campaign_brief(
@@ -3127,8 +3206,8 @@ def api_parse_campaign():
 
     if bool(data.get("save")):
         saved = clipper_store.upsert_campaign(parsed)
-        return jsonify({"campaign": saved, "saved": True})
-    return jsonify({"campaign": parsed, "saved": False})
+        return jsonify({"campaign": _hydrate_campaign(saved), "saved": True})
+    return jsonify({"campaign": _hydrate_campaign(parsed), "saved": False})
 
 
 @app.route("/api/campaigns", methods=["POST"])
@@ -3143,7 +3222,7 @@ def api_create_campaign():
 
     scored_payload = {**data, **calculate_profitability_score(data)}
     saved = clipper_store.upsert_campaign(scored_payload)
-    return jsonify({"campaign": saved}), 201
+    return jsonify({"campaign": _hydrate_campaign(saved)}), 201
 
 
 @app.route("/api/campaigns/<campaign_id>", methods=["PUT"])
@@ -3163,6 +3242,19 @@ def api_update_campaign(campaign_id: str):
         raw_rem = data.get("remaining_budget_pct")
         merged["budget_pct_known"] = raw_rem is not None and str(raw_rem).strip() != ""
 
+    if "remaining_budget_pct" in data:
+        old_known = bool(existing.get("budget_pct_known", True))
+        old_pct = float(existing.get("remaining_budget_pct") or 100.0)
+        new_known = bool(merged.get("budget_pct_known", True))
+        try:
+            new_pct = float(merged.get("remaining_budget_pct") or 0.0)
+        except (TypeError, ValueError):
+            new_pct = old_pct
+        if old_known and new_known and abs(new_pct - old_pct) >= 0.01:
+            merged["prev_budget_pct"] = old_pct
+            merged["prev_budget_at"] = existing.get("updated_at") or existing.get("created_at")
+
+    merged["updated_at"] = clipper_store._utc_now_iso()
     score_info = calculate_profitability_score(merged)
     patch_payload = {**data, **score_info}
     if "budget_pct_known" in merged:
@@ -3170,7 +3262,38 @@ def api_update_campaign(campaign_id: str):
     updated = clipper_store.update_campaign(campaign_id, patch_payload)
     if not updated:
         return jsonify({"error": "Campaign tidak ditemukan."}), 404
-    return jsonify({"campaign": updated})
+    return jsonify({"campaign": _hydrate_campaign(updated)})
+
+
+@app.route("/api/campaigns/<campaign_id>/enrich-brief", methods=["POST"])
+def api_enrich_campaign_brief(campaign_id: str):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    raw_text = str(data.get("raw_text") or "")
+    image_base64 = data.get("image_base64")
+    if image_base64 is not None and not isinstance(image_base64, str):
+        return jsonify({"error": "Nilai 'image_base64' harus berupa teks base64."}), 400
+    discord_url = data.get("discord_url")
+    if discord_url is not None and not isinstance(discord_url, str):
+        return jsonify({"error": "Nilai 'discord_url' harus berupa teks URL."}), 400
+
+    try:
+        result = enrich_campaign_brief(
+            campaign_id=campaign_id,
+            raw_text=raw_text,
+            image_b64=image_base64,
+            discord_url=discord_url,
+            config=_campaign_llm_config_snapshot(),
+        )
+    except (ValueError, RuntimeError) as exc:
+        msg = str(exc)
+        status_code = 404 if "tidak ditemukan" in msg.lower() else 400
+        return jsonify({"error": msg}), status_code
+    if isinstance(result.get("campaign"), dict):
+        _hydrate_campaign(result["campaign"])
+    return jsonify(result)
 
 
 @app.route("/api/campaigns/<campaign_id>", methods=["DELETE"])
@@ -3179,6 +3302,89 @@ def api_delete_campaign(campaign_id: str):
     if not deleted:
         return jsonify({"error": "Campaign tidak ditemukan."}), 404
     return jsonify({"success": True, "deleted_id": campaign_id})
+
+
+@app.route("/api/campaigns/<campaign_id>/submissions", methods=["GET"])
+def api_list_campaign_submissions(campaign_id: str):
+    campaign = clipper_store.get_campaign(campaign_id)
+    if not campaign:
+        return jsonify({"error": "Campaign tidak ditemukan."}), 404
+    items = clipper_store.list_campaign_submissions(campaign_id=campaign_id)
+    return jsonify({
+        "submissions": items,
+        "total": len(items),
+        "campaign": _hydrate_campaign(campaign),
+    })
+
+
+@app.route("/api/campaigns/<campaign_id>/submissions", methods=["POST"])
+def api_create_campaign_submission(campaign_id: str):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    raw_url = str(data.get("post_url") or "").strip()
+    if raw_url and not sanitize_http_url(raw_url):
+        return jsonify({"error": "URL postingan harus diawali http:// atau https://."}), 400
+
+    raw_status = data.get("payout_status")
+    if raw_status is not None and str(raw_status).strip().lower() not in clipper_store.VALID_PAYOUT_STATUSES:
+        return jsonify({"error": "payout_status tidak valid (pilih: pending, approved, paid, rejected)."}), 400
+
+    if not raw_url and not str(data.get("clip_title") or "").strip():
+        return jsonify({"error": "Isi minimal link postingan atau judul klip."}), 400
+
+    try:
+        created = clipper_store.create_campaign_submission(campaign_id, data)
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    campaign = clipper_store.get_campaign(campaign_id)
+    return jsonify({
+        "submission": created,
+        "campaign": _hydrate_campaign(campaign) if campaign else None,
+    }), 201
+
+
+@app.route("/api/submissions/<submission_id>", methods=["PUT"])
+def api_update_campaign_submission(submission_id: str):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    if "post_url" in data:
+        raw_url = str(data.get("post_url") or "").strip()
+        if raw_url and not sanitize_http_url(raw_url):
+            return jsonify({"error": "URL postingan harus diawali http:// atau https://."}), 400
+
+    if "payout_status" in data and data.get("payout_status") is not None:
+        if str(data.get("payout_status")).strip().lower() not in clipper_store.VALID_PAYOUT_STATUSES:
+            return jsonify({"error": "payout_status tidak valid (pilih: pending, approved, paid, rejected)."}), 400
+
+    updated = clipper_store.update_campaign_submission(submission_id, data)
+    if not updated:
+        return jsonify({"error": "Submission tidak ditemukan."}), 404
+    campaign = clipper_store.get_campaign(updated["campaign_id"])
+    return jsonify({
+        "submission": updated,
+        "campaign": _hydrate_campaign(campaign) if campaign else None,
+    })
+
+
+@app.route("/api/submissions/<submission_id>", methods=["DELETE"])
+def api_delete_campaign_submission(submission_id: str):
+    existing = clipper_store.get_campaign_submission(submission_id)
+    if not existing:
+        return jsonify({"error": "Submission tidak ditemukan."}), 404
+    clipper_store.delete_campaign_submission(submission_id)
+    campaign = clipper_store.get_campaign(existing["campaign_id"])
+    return jsonify({
+        "success": True,
+        "deleted_id": submission_id,
+        "campaign": _hydrate_campaign(campaign) if campaign else None,
+    })
 
 
 @app.route("/api/campaigns/sync/status", methods=["GET"])
@@ -3216,23 +3422,21 @@ def api_campaign_sync_run():
     except (TypeError, ValueError):
         return jsonify({"error": "Nilai 'max_items' harus berupa angka bulat."}), 400
 
-    config_snapshot = {
-        "llm_provider": cfg.LLM_PROVIDER,
-        "gemini_model": cfg.GEMINI_MODEL,
-        "openai_model": cfg.OPENAI_MODEL,
-        "openai_base_url": cfg.OPENAI_BASE_URL,
-        "gemini_api_key": cfg.GEMINI_API_KEY,
-        "openai_api_key": cfg.OPENAI_API_KEY,
-    }
     try:
         result = sync_campaigns_from_platform(
             platform=platform,
             target_url=target_url,
-            config=config_snapshot,
+            config=_campaign_llm_config_snapshot(),
             max_items=max_items,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    if isinstance(result.get("campaigns"), list):
+        p_map = clipper_store.get_campaign_publish_stats()
+        s_map = clipper_store.get_campaign_submission_stats()
+        for item in result["campaigns"]:
+            if isinstance(item, dict):
+                _hydrate_campaign(item, publish_stats_map=p_map, submission_stats_map=s_map)
     return jsonify(result)
 
 
@@ -3615,13 +3819,26 @@ def api_save_publish_draft(session_folder: str, clip_index: int):
     return jsonify({"draft": saved, "campaign": campaign})
 
 
-def _render_oauth_callback_page(ok: bool, title: str, message: str, account: Optional[Dict[str, Any]] = None) -> Response:
+@app.route("/api/publish-records", methods=["GET"])
+def api_list_publish_records():
+    session_folder = str(request.args.get("session_folder") or "").strip() or None
+    records = clipper_store.list_publish_records(session_folder=session_folder)
+    return jsonify({"records": records, "total": len(records)})
+
+
+def _render_oauth_callback_page(
+    ok: bool,
+    title: str,
+    message: str,
+    account: Optional[Dict[str, Any]] = None,
+    event_type: str = "tiktok-oauth-result",
+) -> Response:
     import html as _html
 
     safe_title = _html.escape(title)
     safe_msg = _html.escape(message)
     payload_json = json.dumps(
-        {"type": "tiktok-oauth-result", "success": ok, "message": message, "account": account},
+        {"type": event_type, "success": ok, "message": message, "account": account},
         ensure_ascii=False,
     ).replace("</", "<\\/")
     accent = "#34d399" if ok else "#fb7185"
@@ -3716,14 +3933,80 @@ def api_delete_social_account(account_id: str):
 
 @app.route("/api/social/accounts/<account_id>/refresh", methods=["POST"])
 def api_refresh_social_account(account_id: str):
+    existing = clipper_store.get_social_account(account_id, include_tokens=False)
+    if not existing:
+        return jsonify({"error": "Akun medsos tidak ditemukan."}), 404
     try:
-        refreshed = refresh_tiktok_token(account_id)
+        if existing.get("platform") == "youtube":
+            refreshed = refresh_youtube_token(account_id)
+        else:
+            refreshed = refresh_tiktok_token(account_id)
         sanitized = clipper_store.get_social_account(refreshed["id"], include_tokens=False)
         return jsonify({"account": sanitized})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/accounts/<account_id>/sync", methods=["POST"])
+def api_sync_social_account(account_id: str):
+    try:
+        updated = sync_social_account_profile(account_id)
+        return jsonify({"account": updated})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/youtube/auth-url", methods=["POST"])
+def api_youtube_auth_url():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+    try:
+        local_base = request.host_url.rstrip("/") if request.host_url else None
+        result = start_youtube_oauth(
+            redirect_uri=str(data.get("redirect_uri") or "").strip() or None,
+            label=str(data.get("label") or ""),
+            niche=str(data.get("niche") or ""),
+            local_base_url=local_base,
+        )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/youtube/callback", methods=["GET"])
+def api_youtube_oauth_callback():
+    code = str(request.args.get("code") or "").strip()
+    state = str(request.args.get("state") or "").strip()
+    error = str(request.args.get("error") or "").strip() or None
+    error_desc = str(request.args.get("error_description") or "").strip() or None
+    try:
+        account = complete_youtube_oauth(
+            code=code,
+            state=state,
+            error=error,
+            error_description=error_desc,
+        )
+        return _render_oauth_callback_page(
+            ok=True,
+            title="Channel YouTube Terhubung",
+            message=f"Channel {account.get('label') or account.get('username')} berhasil disimpan. Kembali ke Reef Clipper Studio.",
+            account=account,
+            event_type="youtube-oauth-result",
+        )
+    except (ValueError, RuntimeError) as exc:
+        return _render_oauth_callback_page(
+            ok=False,
+            title="Koneksi YouTube Gagal",
+            message=str(exc),
+            event_type="youtube-oauth-result",
+        )
 
 
 @app.route("/api/social/tiktok/auth-url", methods=["POST"])
@@ -3830,6 +4113,73 @@ def api_publish_tiktok_draft():
         "hashtags": hashtags,
         "publish_status": "published",
         "remote_publish_id": result["publish_id"],
+        "published_at": datetime.now().astimezone().isoformat(),
+    })
+    return jsonify({"success": True, **result, "draft": saved_draft})
+
+
+@app.route("/api/publish/youtube", methods=["POST"])
+def api_publish_youtube_short():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload harus berupa objek JSON yang valid."}), 400
+
+    session_folder = str(data.get("session_folder") or "").strip()
+    target_dir, folder_err = _validate_session_dir(session_folder)
+    if folder_err or target_dir is None:
+        return jsonify({"error": folder_err or "Folder sesi tidak valid."}), 400
+
+    clip_index, idx_err = _parse_positive_clip_index(data.get("clip_index"))
+    if idx_err or clip_index is None:
+        return jsonify({"error": idx_err or "clip_index tidak valid."}), 400
+
+    mp4_path = target_dir / f"short_{clip_index:02d}.mp4"
+    if not mp4_path.is_file():
+        return jsonify({"error": f"File klip short_{clip_index:02d}.mp4 tidak ditemukan."}), 404
+
+    _, session_title = _read_session_clip_context(target_dir, clip_index)
+    account_id = str(data.get("account_id") or "").strip() or None
+    campaign_id = str(data.get("campaign_id") or "").strip() or None
+    title = str(data.get("title") or session_title or f"Klip #{clip_index}").strip()
+    caption = str(data.get("caption") or "")
+    privacy_status = str(data.get("privacy_status") or "private").strip().lower()
+    raw_tags = data.get("hashtags")
+    hashtags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+
+    try:
+        result = publish_video_to_youtube_shorts(
+            video_path=mp4_path,
+            title=title,
+            description=caption,
+            hashtags=hashtags,
+            privacy_status=privacy_status,
+            account_id=account_id,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        clipper_store.upsert_publish_record({
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "campaign_id": campaign_id,
+            "account_id": account_id,
+            "platform": "youtube",
+            "caption": caption,
+            "hashtags": hashtags,
+            "publish_status": "failed",
+        })
+        return jsonify({"error": str(exc)}), 502
+
+    saved_draft = clipper_store.upsert_publish_record({
+        "session_folder": session_folder,
+        "clip_index": clip_index,
+        "campaign_id": campaign_id,
+        "account_id": result["account_id"],
+        "platform": "youtube",
+        "caption": caption,
+        "hashtags": hashtags,
+        "publish_status": "published",
+        "remote_publish_id": result["video_id"],
         "published_at": datetime.now().astimezone().isoformat(),
     })
     return jsonify({"success": True, **result, "draft": saved_draft})

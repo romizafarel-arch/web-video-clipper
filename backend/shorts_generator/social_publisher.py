@@ -26,12 +26,23 @@ TIKTOK_USER_INFO_URL = "https://open.tiktokapis.com/v2/user/info/"
 TIKTOK_INBOX_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TIKTOK_PUBLISH_STATUS_URL = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
 
+YOUTUBE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+YOUTUBE_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+
 _PKCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 _PLACEHOLDER_SECRETS = {
     "",
     "your_tiktok_client_key_here",
     "your_tiktok_client_secret_here",
 }
+_YOUTUBE_PLACEHOLDER_SECRETS = {
+    "",
+    "your_youtube_client_id_here",
+    "your_youtube_client_secret_here",
+}
+VALID_YOUTUBE_PRIVACY = {"private", "unlisted", "public"}
 
 MIN_CHUNK_BYTES = 5_000_000
 MAX_CHUNK_BYTES = 64_000_000
@@ -48,8 +59,17 @@ def generate_pkce_pair(length: int = 64) -> Tuple[str, str]:
     return verifier, challenge
 
 
+def generate_google_pkce_pair(length: int = 64) -> Tuple[str, str]:
+    """Generate RFC 7636 OAuth2 PKCE (code_verifier, base64url SHA-256 code_challenge)."""
+    clamped_len = max(43, min(128, int(length)))
+    verifier = "".join(secrets.choice(_PKCE_ALPHABET) for _ in range(clamped_len))
+    digest = hashlib.sha256(verifier.encode("utf-8")).digest()
+    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return verifier, challenge
+
+
 class OAuthStateStore:
-    """One-time, TTL-scoped PKCE state store for TikTok OAuth callbacks."""
+    """One-time, TTL-scoped PKCE state store for social OAuth callbacks."""
 
     def __init__(self, ttl_seconds: int = 600):
         self._lock = threading.RLock()
@@ -68,12 +88,14 @@ class OAuthStateStore:
         code_verifier: str,
         label: str = "",
         niche: str = "",
+        platform: str = "tiktok",
     ) -> str:
         state = secrets.token_urlsafe(24)
         now = time.time()
         with self._lock:
             self._prune_locked()
             self._items[state] = {
+                "platform": str(platform or "tiktok").strip().lower(),
                 "redirect_uri": redirect_uri,
                 "code_verifier": code_verifier,
                 "label": label.strip(),
@@ -280,27 +302,45 @@ def start_tiktok_oauth(
     }
 
 
-def _fetch_tiktok_profile(access_token: str, http_client: Any = requests) -> Dict[str, str]:
-    try:
-        resp = http_client.get(
-            TIKTOK_USER_INFO_URL,
-            params={"fields": "open_id,display_name,username"},
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=15,
-        )
-        if resp.status_code != 200:
+def _fetch_tiktok_profile(access_token: str, http_client: Any = requests) -> Dict[str, Any]:
+    field_sets = (
+        "open_id,display_name,username,avatar_url,follower_count,likes_count,video_count",
+        "open_id,display_name,username",
+    )
+    for idx, fields in enumerate(field_sets):
+        try:
+            resp = http_client.get(
+                TIKTOK_USER_INFO_URL,
+                params={"fields": fields},
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                if idx == 0:
+                    continue
+                return {}
+            body = resp.json()
+            if _extract_tiktok_error(body, ""):
+                if idx == 0:
+                    continue
+                return {}
+            user = (body.get("data") or {}).get("user") if isinstance(body, dict) else None
+            if not isinstance(user, dict):
+                return {}
+            return {
+                "open_id": str(user.get("open_id") or "").strip(),
+                "username": str(user.get("username") or "").strip(),
+                "display_name": str(user.get("display_name") or "").strip(),
+                "avatar_url": str(user.get("avatar_url") or "").strip(),
+                "followers_count": int(user.get("follower_count") or 0),
+                "likes_count": int(user.get("likes_count") or 0),
+                "video_count": int(user.get("video_count") or 0),
+            }
+        except Exception:
+            if idx == 0:
+                continue
             return {}
-        body = resp.json()
-        user = (body.get("data") or {}).get("user") if isinstance(body, dict) else None
-        if not isinstance(user, dict):
-            return {}
-        return {
-            "open_id": str(user.get("open_id") or "").strip(),
-            "username": str(user.get("username") or "").strip(),
-            "display_name": str(user.get("display_name") or "").strip(),
-        }
-    except Exception:
-        return {}
+    return {}
 
 
 def complete_tiktok_oauth(
@@ -318,7 +358,7 @@ def complete_tiktok_oauth(
         raise ValueError("Parameter OAuth 'code' dan 'state' wajib ada.")
 
     pending = oauth_state_store.consume(state)
-    if not pending:
+    if not pending or pending.get("platform", "tiktok") != "tiktok":
         raise ValueError("State OAuth tidak valid atau sudah kadaluarsa. Ulangi koneksi dari Pengaturan.")
 
     client_key, client_secret = _require_tiktok_credentials()
@@ -362,6 +402,12 @@ def complete_tiktok_oauth(
             "niche": pending.get("niche", ""),
             "external_user_id": open_id,
             "username": username,
+            "avatar_url": profile.get("avatar_url", ""),
+            "followers_count": profile.get("followers_count", 0),
+            "likes_count": profile.get("likes_count", 0),
+            "video_count": profile.get("video_count", 0),
+            "profile_synced_at": datetime.now(timezone.utc).isoformat() if profile else None,
+            "scopes": str(token_data.get("scope") or getattr(cfg, "TIKTOK_SCOPES", "") or "").strip(),
             "access_token": access_token,
             "refresh_token": refresh_token,
             "token_expires_at": _expires_iso(token_data.get("expires_in"), 86400),
@@ -583,6 +629,441 @@ def publish_video_to_tiktok_inbox(
         "total_chunks": total_chunks,
         "chunk_size": chunk_size,
         "message": "Video terkirim ke Inbox/Draft TikTok. Buka aplikasi TikTok di HP untuk tambah trending sound dan posting.",
+    }
+
+
+def _require_youtube_credentials() -> Tuple[str, str]:
+    client_id = str(getattr(cfg, "YOUTUBE_CLIENT_ID", "") or "").strip()
+    client_secret = str(getattr(cfg, "YOUTUBE_CLIENT_SECRET", "") or "").strip()
+    if client_id in _YOUTUBE_PLACEHOLDER_SECRETS or client_secret in _YOUTUBE_PLACEHOLDER_SECRETS:
+        raise ValueError(
+            "YOUTUBE_CLIENT_ID dan YOUTUBE_CLIENT_SECRET belum diisi. Simpan kredensial Google OAuth di Profil atau Pengaturan."
+        )
+    return client_id, client_secret
+
+
+def _extract_google_error(payload: Any, fallback: str) -> Optional[str]:
+    if not isinstance(payload, dict):
+        return None
+    err = payload.get("error")
+    if isinstance(err, dict):
+        code = err.get("code")
+        msg = str(err.get("message") or "").strip()
+        return f"YouTube API error [{code}]: {msg or fallback}"
+    if isinstance(err, str) and err.strip():
+        desc = str(payload.get("error_description") or "").strip()
+        return f"Google OAuth error [{err.strip()}]: {desc or fallback}"
+    return None
+
+
+def _fetch_youtube_channel(access_token: str, http_client: Any = requests) -> Dict[str, Any]:
+    resp = http_client.get(
+        YOUTUBE_CHANNELS_URL,
+        params={"part": "snippet,statistics", "mine": "true"},
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=15,
+    )
+    try:
+        body = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Respons channel YouTube bukan JSON valid (HTTP {resp.status_code}).") from exc
+
+    api_err = _extract_google_error(body, "Gagal mengambil profil channel YouTube.")
+    if resp.status_code >= 400 or api_err:
+        raise RuntimeError(api_err or f"Gagal mengambil profil channel YouTube (HTTP {resp.status_code}).")
+
+    items = body.get("items") if isinstance(body, dict) else None
+    if not isinstance(items, list) or not items:
+        raise ValueError("Akun Google ini belum memiliki channel YouTube aktif.")
+
+    ch = items[0] if isinstance(items[0], dict) else {}
+    snippet = ch.get("snippet") if isinstance(ch.get("snippet"), dict) else {}
+    stats = ch.get("statistics") if isinstance(ch.get("statistics"), dict) else {}
+    thumbs = snippet.get("thumbnails") if isinstance(snippet.get("thumbnails"), dict) else {}
+    thumb_url = ""
+    for size in ("medium", "default", "high"):
+        t_obj = thumbs.get(size)
+        if isinstance(t_obj, dict) and t_obj.get("url"):
+            thumb_url = str(t_obj["url"]).strip()
+            break
+
+    channel_id = str(ch.get("id") or "").strip()
+    title = str(snippet.get("title") or "").strip()
+    custom_url = str(snippet.get("customUrl") or "").strip()
+    return {
+        "channel_id": channel_id,
+        "title": title,
+        "username": custom_url or title or channel_id,
+        "avatar_url": thumb_url,
+        "followers_count": int(stats.get("subscriberCount") or 0),
+        "video_count": int(stats.get("videoCount") or 0),
+        "likes_count": 0,
+    }
+
+
+def start_youtube_oauth(
+    redirect_uri: Optional[str] = None,
+    label: str = "",
+    niche: str = "",
+    local_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    client_id, _ = _require_youtube_credentials()
+    resolved_redirect = str(redirect_uri or getattr(cfg, "YOUTUBE_REDIRECT_URI", "") or "").strip()
+    if not resolved_redirect:
+        base = (local_base_url or f"http://127.0.0.1:{int(getattr(cfg, 'PORT', 5001))}").rstrip("/")
+        resolved_redirect = f"{base}/api/social/youtube/callback"
+
+    verifier, challenge = generate_google_pkce_pair()
+    state = oauth_state_store.create(
+        redirect_uri=resolved_redirect,
+        code_verifier=verifier,
+        label=label,
+        niche=niche,
+        platform="youtube",
+    )
+    scopes = str(
+        getattr(
+            cfg,
+            "YOUTUBE_SCOPES",
+            "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+        )
+        or "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+    ).strip()
+    params = {
+        "client_id": client_id,
+        "redirect_uri": resolved_redirect,
+        "response_type": "code",
+        "scope": scopes,
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    return {
+        "auth_url": f"{YOUTUBE_AUTH_URL}?{urlencode(params)}",
+        "redirect_uri": resolved_redirect,
+        "state": state,
+        "scopes": scopes,
+        "expires_in_sec": 600,
+    }
+
+
+def complete_youtube_oauth(
+    code: str,
+    state: str,
+    error: Optional[str] = None,
+    error_description: Optional[str] = None,
+    db_path: Optional[Path | str] = None,
+    http_client: Any = requests,
+) -> Dict[str, Any]:
+    if error:
+        desc = f": {error_description}" if error_description else ""
+        raise ValueError(f"Otorisasi YouTube ditolak ({error}{desc}).")
+    if not code or not state:
+        raise ValueError("Parameter OAuth 'code' dan 'state' wajib ada.")
+
+    pending = oauth_state_store.consume(state)
+    if not pending or pending.get("platform") != "youtube":
+        raise ValueError("State OAuth YouTube tidak valid atau sudah kadaluarsa. Ulangi koneksi dari Profil.")
+
+    client_id, client_secret = _require_youtube_credentials()
+    resp = http_client.post(
+        YOUTUBE_TOKEN_URL,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": pending["redirect_uri"],
+            "code_verifier": pending["code_verifier"],
+        },
+        timeout=25,
+    )
+    try:
+        payload = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Respons token Google bukan JSON valid (HTTP {resp.status_code}).") from exc
+
+    api_err = _extract_google_error(payload, "Gagal menukar authorization code Google menjadi token.")
+    if resp.status_code >= 400 or api_err:
+        raise RuntimeError(api_err or f"Gagal menukar token Google (HTTP {resp.status_code}).")
+
+    access_token = str(payload.get("access_token") or "").strip()
+    refresh_token = str(payload.get("refresh_token") or "").strip()
+    if not access_token:
+        raise RuntimeError("Google tidak mengembalikan access_token.")
+
+    channel = _fetch_youtube_channel(access_token, http_client=http_client)
+    channel_id = channel["channel_id"]
+    if not channel_id:
+        raise RuntimeError("Channel ID YouTube tidak ditemukan pada respons Google.")
+
+    label = pending.get("label") or channel.get("title") or channel.get("username") or "YouTube Channel"
+    return clipper_store.upsert_social_account(
+        {
+            "platform": "youtube",
+            "label": label,
+            "niche": pending.get("niche", ""),
+            "external_user_id": channel_id,
+            "username": channel.get("username") or label,
+            "avatar_url": channel.get("avatar_url", ""),
+            "followers_count": channel.get("followers_count", 0),
+            "video_count": channel.get("video_count", 0),
+            "likes_count": 0,
+            "profile_synced_at": datetime.now(timezone.utc).isoformat(),
+            "scopes": str(payload.get("scope") or getattr(cfg, "YOUTUBE_SCOPES", "") or "").strip(),
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_expires_at": _expires_iso(payload.get("expires_in"), 3600),
+        },
+        include_tokens=False,
+        db_path=db_path,
+    )
+
+
+def refresh_youtube_token(
+    account_id: str,
+    db_path: Optional[Path | str] = None,
+    http_client: Any = requests,
+) -> Dict[str, Any]:
+    account = clipper_store.get_social_account(account_id, include_tokens=True, db_path=db_path)
+    if not account:
+        raise ValueError("Akun YouTube tidak ditemukan.")
+    if account.get("platform") != "youtube":
+        raise ValueError("Refresh token YouTube hanya untuk akun YouTube.")
+    refresh_tok = str(account.get("refresh_token") or "").strip()
+    if not refresh_tok:
+        raise ValueError("Refresh token YouTube tidak tersedia. Hubungkan ulang akun YouTube.")
+
+    client_id, client_secret = _require_youtube_credentials()
+    resp = http_client.post(
+        YOUTUBE_TOKEN_URL,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_tok,
+        },
+        timeout=25,
+    )
+    try:
+        payload = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Respons refresh token Google bukan JSON valid (HTTP {resp.status_code}).") from exc
+
+    api_err = _extract_google_error(payload, "Gagal memperbarui token YouTube.")
+    if resp.status_code >= 400 or api_err:
+        raise RuntimeError(api_err or f"Gagal memperbarui token YouTube (HTTP {resp.status_code}).")
+
+    new_access = str(payload.get("access_token") or "").strip()
+    if not new_access:
+        raise RuntimeError("Google tidak mengembalikan access_token baru saat refresh.")
+
+    updated = clipper_store.update_social_account(
+        account_id,
+        {
+            "access_token": new_access,
+            "refresh_token": str(payload.get("refresh_token") or refresh_tok).strip(),
+            "token_expires_at": _expires_iso(payload.get("expires_in"), 3600),
+        },
+        include_tokens=True,
+        db_path=db_path,
+    )
+    if not updated:
+        raise RuntimeError("Gagal menyimpan token YouTube yang diperbarui.")
+    return updated
+
+
+def ensure_valid_youtube_token(
+    account_id: Optional[str] = None,
+    leeway_seconds: int = 300,
+    db_path: Optional[Path | str] = None,
+    http_client: Any = requests,
+) -> Dict[str, Any]:
+    account = (
+        clipper_store.get_social_account(account_id, include_tokens=True, db_path=db_path)
+        if account_id
+        else clipper_store.get_default_social_account("youtube", include_tokens=True, db_path=db_path)
+    )
+    if not account:
+        raise ValueError("Belum ada akun YouTube terhubung. Sambungkan akun YouTube di Profil terlebih dulu.")
+
+    access_token = str(account.get("access_token") or "").strip()
+    expires_dt = _parse_iso_utc(account.get("token_expires_at"))
+    needs_refresh = not access_token
+    if expires_dt is not None:
+        if (expires_dt - datetime.now(timezone.utc)).total_seconds() <= leeway_seconds:
+            needs_refresh = True
+
+    if needs_refresh:
+        account = refresh_youtube_token(account["id"], db_path=db_path, http_client=http_client)
+    return account
+
+
+def sync_social_account_profile(
+    account_id: str,
+    db_path: Optional[Path | str] = None,
+    http_client: Any = requests,
+) -> Dict[str, Any]:
+    existing = clipper_store.get_social_account(account_id, include_tokens=False, db_path=db_path)
+    if not existing:
+        raise ValueError("Akun media sosial tidak ditemukan.")
+
+    plat = existing["platform"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if plat == "tiktok":
+        account = ensure_valid_tiktok_token(account_id=account_id, db_path=db_path, http_client=http_client)
+        profile = _fetch_tiktok_profile(account["access_token"], http_client=http_client)
+        if not profile:
+            raise RuntimeError("Gagal menarik metadata profil TikTok dari API.")
+        patch: Dict[str, Any] = {
+            "username": profile.get("username") or existing.get("username") or "",
+            "avatar_url": profile.get("avatar_url") or existing.get("avatar_url") or "",
+            "profile_synced_at": now_iso,
+        }
+        for stat_key in ("followers_count", "likes_count", "video_count"):
+            if profile.get(stat_key, 0) > 0:
+                patch[stat_key] = profile[stat_key]
+        updated = clipper_store.update_social_account(account_id, patch, include_tokens=False, db_path=db_path)
+    elif plat == "youtube":
+        account = ensure_valid_youtube_token(account_id=account_id, db_path=db_path, http_client=http_client)
+        channel = _fetch_youtube_channel(account["access_token"], http_client=http_client)
+        updated = clipper_store.update_social_account(
+            account_id,
+            {
+                "username": channel.get("username") or existing.get("username") or "",
+                "avatar_url": channel.get("avatar_url") or existing.get("avatar_url") or "",
+                "followers_count": channel.get("followers_count", 0),
+                "video_count": channel.get("video_count", 0),
+                "profile_synced_at": now_iso,
+            },
+            include_tokens=False,
+            db_path=db_path,
+        )
+    else:
+        raise ValueError(f"Sync profil tidak didukung untuk platform '{plat}'.")
+
+    if not updated:
+        raise RuntimeError("Gagal menyimpan pembaruan profil akun.")
+    return updated
+
+
+def publish_video_to_youtube_shorts(
+    video_path: Path | str,
+    title: str = "",
+    description: str = "",
+    hashtags: Optional[List[str]] = None,
+    privacy_status: str = "private",
+    account_id: Optional[str] = None,
+    db_path: Optional[Path | str] = None,
+    http_client: Any = requests,
+) -> Dict[str, Any]:
+    path = Path(video_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"File video klip tidak ditemukan: {path.name}")
+    video_size = path.stat().st_size
+    if video_size <= 0:
+        raise ValueError("File video kosong (0 byte).")
+
+    privacy = str(privacy_status or "private").strip().lower()
+    if privacy not in VALID_YOUTUBE_PRIVACY:
+        privacy = "private"
+
+    clean_tags = [t if t.startswith("#") else f"#{t}" for t in (hashtags or []) if str(t).strip()]
+    if not any(t.lower() == "#shorts" for t in clean_tags) and "#shorts" not in str(description or "").lower():
+        clean_tags.append("#Shorts")
+
+    full_description = build_publish_pack_text(description, clean_tags)
+    clean_title = (str(title or "").strip() or path.stem)[:100]
+    if "#shorts" not in clean_title.lower() and len(clean_title) <= 92:
+        clean_title = f"{clean_title} #Shorts"
+
+    account = ensure_valid_youtube_token(account_id=account_id, db_path=db_path, http_client=http_client)
+    access_token = account["access_token"]
+
+    snippet_tags = [t.lstrip("#") for t in clean_tags if t.lstrip("#")][:30]
+    init_resp = http_client.post(
+        YOUTUBE_UPLOAD_URL,
+        params={"uploadType": "resumable", "part": "snippet,status"},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Length": str(video_size),
+            "X-Upload-Content-Type": "video/mp4",
+        },
+        json={
+            "snippet": {
+                "title": clean_title,
+                "description": full_description[:5000],
+                "tags": snippet_tags,
+                "categoryId": "22",
+            },
+            "status": {
+                "privacyStatus": privacy,
+                "selfDeclaredMadeForKids": False,
+            },
+        },
+        timeout=30,
+    )
+    if init_resp.status_code >= 400:
+        try:
+            err_body = init_resp.json()
+        except Exception:
+            err_body = None
+        api_err = _extract_google_error(err_body, f"Gagal inisialisasi upload YouTube (HTTP {init_resp.status_code}).")
+        raise RuntimeError(api_err or f"Gagal inisialisasi upload YouTube (HTTP {init_resp.status_code}).")
+
+    upload_url = ""
+    resp_headers = getattr(init_resp, "headers", None) or {}
+    for k, v in resp_headers.items():
+        if str(k).lower() == "location":
+            upload_url = str(v).strip()
+            break
+    if not upload_url:
+        raise RuntimeError("YouTube tidak mengembalikan header Location untuk upload resumable.")
+
+    video_bytes = path.read_bytes()
+    put_resp = http_client.put(
+        upload_url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "video/mp4",
+            "Content-Length": str(len(video_bytes)),
+        },
+        data=video_bytes,
+        timeout=300,
+    )
+    if put_resp.status_code not in (200, 201):
+        try:
+            err_body = put_resp.json()
+        except Exception:
+            err_body = None
+        api_err = _extract_google_error(err_body, f"Upload video YouTube gagal (HTTP {put_resp.status_code}).")
+        raise RuntimeError(api_err or f"Upload video YouTube gagal (HTTP {put_resp.status_code}).")
+
+    try:
+        result_payload = put_resp.json()
+    except Exception as exc:
+        raise RuntimeError("Respons upload YouTube bukan JSON valid.") from exc
+
+    video_id = str(result_payload.get("id") or "").strip()
+    if not video_id:
+        raise RuntimeError("YouTube tidak mengembalikan video ID setelah upload.")
+
+    return {
+        "video_id": video_id,
+        "watch_url": f"https://www.youtube.com/shorts/{video_id}",
+        "privacy_status": privacy,
+        "title": clean_title,
+        "account_id": account["id"],
+        "account_label": account.get("label") or account.get("username") or "YouTube",
+        "username": account.get("username") or "",
+        "uploaded_bytes": len(video_bytes),
+        "message": f"Video berhasil diunggah ke YouTube Shorts ({privacy}).",
     }
 
 
