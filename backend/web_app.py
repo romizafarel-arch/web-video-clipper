@@ -31,6 +31,16 @@ if hasattr(sys.stderr, "reconfigure"):
 import shorts_generator.config as cfg
 from shorts_generator import cleanup_source_video, clipper_store, generate_shorts, muapi, report_error_to_reef_flow
 from shorts_generator.brief_checker import audit_clip_for_publish
+from shorts_generator.motion_director import (
+    VALID_THEMES as MOTION_HYBRID_THEMES,
+    detect_footage_tone_fast,
+    find_hook_mask_window,
+    generate_hybrid_motion_spec,
+    normalize_clip_words,
+    parse_vtt_to_words,
+    prepare_hook_matting,
+    validate_and_clamp_spec,
+)
 from shorts_generator.campaign_engine import (
     calculate_profitability_score,
     compute_brief_readiness,
@@ -2939,6 +2949,7 @@ def api_edit_clip():
                 "folder_name": session_folder,
                 "rev_id": rev_id,
                 "burn_subtitles": burn_subtitles_flag and subtitle_style != "none",
+                "motion_promoted": False,
             }
 
             if job_file:
@@ -3075,6 +3086,17 @@ def api_edit_clip():
                 nobgm_backup.unlink()
             except Exception:
                 pass
+        motion_dir = target_dir / "_motion"
+        for stale_motion in (
+            motion_dir / "base" / final_filename,
+            motion_dir / f"{final_out_path.stem}_hook_fg.webm",
+            motion_dir / f"{final_out_path.stem}_hook_fg.meta.json",
+        ):
+            if stale_motion.exists():
+                try:
+                    stale_motion.unlink()
+                except Exception:
+                    pass
 
         return jsonify({"success": True, "clip": updated_clip})
 
@@ -4268,6 +4290,795 @@ def public_share_download(token: str):
         as_attachment=True,
         download_name=entry["filename"],
     )
+
+
+# =============================================================================
+# Hybrid Motion Studio API (Plan + Selective Hook Matting + Remotion Render)
+# =============================================================================
+
+_MOTION_RENDER_LOCK = threading.Lock()
+_MOTION_RENDER_JOBS: Dict[str, Dict[str, Any]] = {}
+_MOTION_RENDER_PROCS: Dict[str, Any] = {}
+_MOTION_CANCEL_FLAGS: Dict[str, threading.Event] = {}
+_MOTION_SFX_DIR = Path(__file__).resolve().parent / "assets" / "sfx"
+_MOTION_RENDER_SCRIPT = Path(__file__).resolve().parents[1] / "frontend" / "scripts" / "render-motion.mjs"
+_MOTION_RENDER_TIMEOUT_SEC = 600
+_MOTION_JOB_TTL_SEC = 3600
+_MOTION_MAX_STORED_JOBS = 30
+
+
+def _kill_process_tree(proc: Any) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    if os.name == "nt":
+        import subprocess
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _prune_motion_jobs_locked() -> None:
+    now = time.time()
+    finished: List[Tuple[float, str]] = []
+    for jid, job in list(_MOTION_RENDER_JOBS.items()):
+        if job.get("status") in ("queued", "running"):
+            continue
+        created = float(job.get("_created_at") or 0.0)
+        if created and (now - created) > _MOTION_JOB_TTL_SEC:
+            _MOTION_RENDER_JOBS.pop(jid, None)
+            _MOTION_CANCEL_FLAGS.pop(jid, None)
+            _MOTION_RENDER_PROCS.pop(jid, None)
+        else:
+            finished.append((created, jid))
+    if len(finished) > _MOTION_MAX_STORED_JOBS:
+        finished.sort()
+        for _, jid in finished[: len(finished) - _MOTION_MAX_STORED_JOBS]:
+            _MOTION_RENDER_JOBS.pop(jid, None)
+            _MOTION_CANCEL_FLAGS.pop(jid, None)
+            _MOTION_RENDER_PROCS.pop(jid, None)
+
+
+def _public_motion_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in job.items() if not k.startswith("_")}
+
+
+def _motion_source_video(session_folder: str, video_path: Path) -> Tuple[Path, str, bool]:
+    """Return (source_path, web_url, is_promoted) using clean base backup when promoted."""
+    base_backup = video_path.parent / "_motion" / "base" / video_path.name
+    if base_backup.is_file():
+        rev = int(base_backup.stat().st_mtime)
+        return base_backup, f"/output/{session_folder}/_motion/base/{video_path.name}?v={rev}", True
+    rev = int(video_path.stat().st_mtime)
+    return video_path, f"/output/{session_folder}/{video_path.name}?v={rev}", False
+
+
+def _hook_mask_paths(motion_dir: Path, video_stem: str) -> Tuple[Path, Path]:
+    return (
+        motion_dir / f"{video_stem}_hook_fg.webm",
+        motion_dir / f"{video_stem}_hook_fg.meta.json",
+    )
+
+
+def _get_valid_hook_mask(
+    src_video_path: Path,
+    motion_dir: Path,
+    video_stem: str,
+    expected_window: Optional[Tuple[float, float]] = None,
+) -> Tuple[Optional[Path], Optional[float]]:
+    mask_path, meta_path = _hook_mask_paths(motion_dir, video_stem)
+    if not mask_path.is_file() or mask_path.stat().st_size == 0 or not meta_path.is_file():
+        return None, None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        st = src_video_path.stat()
+        if int(meta.get("src_mtime_ns", -1)) != st.st_mtime_ns or int(meta.get("src_size", -1)) != st.st_size:
+            return None, None
+        start_sec = float(meta.get("start_sec"))
+        end_sec = float(meta.get("end_sec"))
+        if expected_window is not None:
+            if abs(start_sec - expected_window[0]) > 0.05 or abs(end_sec - expected_window[1]) > 0.05:
+                return None, None
+        return mask_path, round(start_sec, 2)
+    except Exception:
+        return None, None
+
+
+def _write_hook_mask_meta(
+    src_video_path: Path,
+    motion_dir: Path,
+    video_stem: str,
+    start_sec: float,
+    end_sec: float,
+) -> None:
+    _, meta_path = _hook_mask_paths(motion_dir, video_stem)
+    st = src_video_path.stat()
+    payload = {
+        "src_mtime_ns": st.st_mtime_ns,
+        "src_size": st.st_size,
+        "start_sec": round(float(start_sec), 2),
+        "end_sec": round(float(end_sec), 2),
+    }
+    tmp = meta_path.with_name(f"{meta_path.name}.tmp_{uuid.uuid4().hex[:6]}")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(meta_path))
+
+
+def _normalize_spec_for_web(
+    spec: Dict[str, Any],
+    session_folder: str,
+    src_video_path: Path,
+    src_web_url: str,
+    motion_dir: Path,
+    video_stem: str,
+) -> Tuple[Dict[str, Any], bool, Optional[float]]:
+    out = dict(spec)
+    out["videoSrc"] = src_web_url
+    out["sfxWhooshSrc"] = "/api/clips/motion/sfx/whoosh.wav"
+    out["sfxPopSrc"] = "/api/clips/motion/sfx/pop.wav"
+    expected_window = find_hook_mask_window(out)
+    cached_mask, mask_start = _get_valid_hook_mask(src_video_path, motion_dir, video_stem, expected_window)
+    if cached_mask is not None and mask_start is not None:
+        rev = int(cached_mask.stat().st_mtime)
+        out["foregroundMaskVideoSrc"] = f"/output/{session_folder}/_motion/{cached_mask.name}?v={rev}"
+        out["foregroundMaskStartSec"] = mask_start
+        return out, True, mask_start
+    out.pop("foregroundMaskVideoSrc", None)
+    out.pop("foregroundMaskStartSec", None)
+    return out, False, None
+
+
+def _save_motion_spec_snapshot(motion_dir: Path, video_stem: str, spec: Dict[str, Any]) -> None:
+    motion_dir.mkdir(parents=True, exist_ok=True)
+    spec_file = motion_dir / f"{video_stem}_motion_spec.json"
+    tmp = spec_file.with_name(f"{spec_file.name}.tmp_{uuid.uuid4().hex[:6]}")
+    tmp.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(spec_file))
+
+
+def _resolve_motion_clip(session_folder: str, clip_index: int) -> Tuple[Optional[Path], Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
+    if not session_folder or ".." in session_folder or "/" in session_folder or "\\" in session_folder:
+        return None, None, None, "session_folder tidak valid."
+    session_dir = OUTPUT_DIR / session_folder
+    if not session_dir.is_dir():
+        return None, None, None, "Folder sesi tidak ditemukan."
+
+    _, job_data, _ = resolve_session_source(session_folder)
+    if not isinstance(job_data, dict):
+        job_meta = session_dir / "job_data.json"
+        if job_meta.is_file():
+            try:
+                job_data = json.loads(job_meta.read_text(encoding="utf-8"))
+            except Exception:
+                job_data = None
+    if not isinstance(job_data, dict):
+        return None, None, None, "Metadata sesi tidak ditemukan."
+
+    result_dict = job_data.get("result") if isinstance(job_data.get("result"), dict) else {}
+    shorts = result_dict.get("shorts") or []
+    short = next(
+        (
+            s for idx, s in enumerate(shorts, 1)
+            if isinstance(s, dict) and (s.get("clip_index") if isinstance(s.get("clip_index"), int) else idx) == clip_index
+        ),
+        None,
+    )
+    if short is None:
+        return None, None, None, f"Klip #{clip_index} tidak ditemukan di sesi ini."
+
+    filename = str(short.get("filename") or "").strip()
+    if not filename or ".." in filename or "/" in filename or "\\" in filename:
+        return None, None, None, "Nama file klip tidak valid."
+    video_path = session_dir / filename
+    if not video_path.is_file():
+        return None, None, None, f"File video klip tidak ditemukan: {filename}"
+    return video_path, short, job_data, None
+
+
+def _probe_video_meta(video_path: Path) -> Tuple[float, int]:
+    import subprocess
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration:stream=r_frame_rate",
+                "-of", "json", str(video_path),
+            ],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        info = json.loads(res.stdout or "{}")
+        dur = float((info.get("format") or {}).get("duration") or 15.0)
+        fps = 30
+        for st in info.get("streams") or []:
+            rate = str(st.get("r_frame_rate") or "")
+            if "/" in rate and rate != "0/0":
+                num, den = rate.split("/", 1)
+                if float(den) > 0:
+                    fps = max(24, min(60, int(round(float(num) / float(den)))))
+                    break
+        return max(1.0, dur), fps
+    except Exception:
+        return 15.0, 30
+
+
+@app.route("/api/clips/motion/sfx/<name>", methods=["GET"])
+def api_motion_sfx(name: str):
+    safe = secure_filename(name)
+    if safe not in ("whoosh.wav", "pop.wav", "ding.wav"):
+        return jsonify({"error": "SFX tidak ditemukan."}), 404
+    sfx_path = _MOTION_SFX_DIR / safe
+    if not sfx_path.is_file():
+        return jsonify({"error": "File SFX belum tersedia."}), 404
+    return send_file(sfx_path, mimetype="audio/wav", conditional=True)
+
+
+@app.route("/api/clips/motion/state", methods=["GET"])
+def api_motion_state():
+    session_folder = str(request.args.get("session_folder") or "").strip()
+    try:
+        clip_index = int(request.args.get("clip_index") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"error": "clip_index harus angka."}), 400
+
+    video_path, short, _job_data, err = _resolve_motion_clip(session_folder, clip_index)
+    if err or video_path is None or short is None:
+        return jsonify({"error": err or "Klip tidak ditemukan."}), 404
+
+    motion_dir = video_path.parent / "_motion"
+    src_video, src_web_url, is_promoted = _motion_source_video(session_folder, video_path)
+
+    saved_spec: Optional[Dict[str, Any]] = None
+    has_hook_mask = False
+    hook_mask_start_sec: Optional[float] = None
+    spec_file = motion_dir / f"{video_path.stem}_motion_spec.json"
+    if spec_file.is_file():
+        try:
+            raw_saved = json.loads(spec_file.read_text(encoding="utf-8"))
+            if isinstance(raw_saved, dict) and isinstance(raw_saved.get("scenes"), list) and raw_saved["scenes"]:
+                duration_sec, fps = _probe_video_meta(src_video)
+                aspect_ratio = str(raw_saved.get("aspectRatio") or short.get("aspect_ratio") or "9:16")
+                clamped = validate_and_clamp_spec(
+                    raw_saved,
+                    video_src=src_web_url,
+                    duration_sec=duration_sec,
+                    fps=int(raw_saved.get("fps") or fps),
+                    aspect_ratio=aspect_ratio,
+                    theme_override=str(raw_saved.get("theme") or "slate_crimson"),
+                    fallback_theme="slate_crimson",
+                    sfx_whoosh_src="/api/clips/motion/sfx/whoosh.wav",
+                    sfx_pop_src="/api/clips/motion/sfx/pop.wav",
+                )
+                saved_spec, has_hook_mask, hook_mask_start_sec = _normalize_spec_for_web(
+                    clamped, session_folder, src_video, src_web_url, motion_dir, video_path.stem
+                )
+        except Exception:
+            saved_spec = None
+
+    rendered_output: Optional[Dict[str, Any]] = None
+    out_name = f"{video_path.stem}_motion.mp4"
+    out_mp4 = video_path.parent / out_name
+    if out_mp4.is_file() and out_mp4.stat().st_size > 0:
+        out_st = out_mp4.stat()
+        src_st = src_video.stat()
+        rendered_output = {
+            "url": f"/output/{session_folder}/{out_name}?v={int(out_st.st_mtime)}",
+            "filename": out_name,
+            "size_bytes": out_st.st_size,
+            "is_stale": out_st.st_mtime_ns < src_st.st_mtime_ns,
+        }
+
+    active_job: Optional[Dict[str, Any]] = None
+    with _MOTION_RENDER_LOCK:
+        for job in _MOTION_RENDER_JOBS.values():
+            if (
+                job.get("status") in ("queued", "running")
+                and job.get("session_folder") == session_folder
+                and job.get("clip_index") == clip_index
+            ):
+                active_job = _public_motion_job(job)
+                break
+
+    return jsonify({
+        "spec": saved_spec,
+        "has_hook_mask": has_hook_mask,
+        "hook_mask_start_sec": hook_mask_start_sec,
+        "rendered_output": rendered_output,
+        "is_promoted": is_promoted or bool(short.get("motion_promoted")),
+        "can_revert": is_promoted,
+        "active_job": active_job,
+    })
+
+
+@app.route("/api/clips/motion/plan", methods=["POST"])
+def api_motion_plan():
+    data = request.get_json(silent=True) or {}
+    session_folder = str(data.get("session_folder") or "").strip()
+    try:
+        clip_index = int(data.get("clip_index") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"error": "clip_index harus angka."}), 400
+
+    video_path, short, job_data, err = _resolve_motion_clip(session_folder, clip_index)
+    if err or video_path is None or short is None or job_data is None:
+        return jsonify({"error": err or "Klip tidak ditemukan."}), 404
+
+    theme_override = str(data.get("theme_override") or "").strip() or None
+    if theme_override and theme_override not in MOTION_HYBRID_THEMES:
+        theme_override = None
+    use_ai = bool(data.get("use_ai", True))
+
+    src_video, src_web_url, _is_promoted = _motion_source_video(session_folder, video_path)
+    duration_sec, fps = _probe_video_meta(src_video)
+    tone_info = detect_footage_tone_fast(src_video)
+
+    # Collect clip-relative word timestamps from Whisper transcript or fallback VTT
+    result_dict = job_data.get("result") if isinstance(job_data.get("result"), dict) else {}
+    transcript = result_dict.get("transcript") if isinstance(result_dict.get("transcript"), dict) else {}
+    clip_start = float(short.get("start_time") or 0.0)
+    clip_end = float(short.get("end_time") or (clip_start + duration_sec))
+    raw_words = collect_words(transcript.get("segments") or [], clip_start, clip_end)
+    words = normalize_clip_words(raw_words, clip_start_sec=clip_start)
+    if not words:
+        vtt_candidate = video_path.with_suffix(".vtt")
+        words = parse_vtt_to_words(vtt_candidate)
+
+    aspect_ratio = str(short.get("aspect_ratio") or "9:16")
+
+    from shorts_generator.highlights import call_muapi_llm as _motion_llm
+    spec, plan_source = generate_hybrid_motion_spec(
+        words,
+        video_src=src_web_url,
+        duration_sec=duration_sec,
+        footage_tone=str(tone_info.get("tone") or "neutral_studio"),
+        theme_override=theme_override,
+        aspect_ratio=aspect_ratio,
+        fps=fps,
+        sfx_whoosh_src="/api/clips/motion/sfx/whoosh.wav",
+        sfx_pop_src="/api/clips/motion/sfx/pop.wav",
+        llm_fn=_motion_llm if use_ai else None,
+    )
+
+    motion_dir = video_path.parent / "_motion"
+    spec, has_hook_mask, hook_mask_start_sec = _normalize_spec_for_web(
+        spec, session_folder, src_video, src_web_url, motion_dir, video_path.stem
+    )
+    _save_motion_spec_snapshot(motion_dir, video_path.stem, spec)
+
+    return jsonify({
+        "spec": spec,
+        "plan_source": plan_source,
+        "footage_tone": tone_info,
+        "word_count": len(words),
+        "has_hook_mask": has_hook_mask,
+        "hook_mask_start_sec": hook_mask_start_sec,
+    })
+
+
+@app.route("/api/clips/motion/render", methods=["POST"])
+def api_motion_render():
+    import subprocess
+    data = request.get_json(silent=True) or {}
+    session_folder = str(data.get("session_folder") or "").strip()
+    try:
+        clip_index = int(data.get("clip_index") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"error": "clip_index harus angka."}), 400
+
+    raw_spec = data.get("spec")
+    if not isinstance(raw_spec, dict) or not isinstance(raw_spec.get("scenes"), list):
+        return jsonify({"error": "spec motion hybrid (version 2) wajib disertakan."}), 400
+
+    video_path, short, _job_data, err = _resolve_motion_clip(session_folder, clip_index)
+    if err or video_path is None or short is None:
+        return jsonify({"error": err or "Klip tidak ditemukan."}), 404
+
+    if not _MOTION_RENDER_SCRIPT.is_file():
+        return jsonify({"error": "Remotion render runner tidak ditemukan di frontend/scripts/render-motion.mjs."}), 500
+
+    quality = str(data.get("quality") or "fast").strip().lower()
+    if quality not in ("fast", "final"):
+        quality = "fast"
+    scale = (2.0 / 3.0) if quality == "fast" else 1.0
+    prepare_mask = bool(data.get("prepare_hook_mask", True))
+
+    src_video, src_web_url, _is_promoted = _motion_source_video(session_folder, video_path)
+    duration_sec, fps = _probe_video_meta(src_video)
+    aspect_ratio = str(raw_spec.get("aspectRatio") or short.get("aspect_ratio") or "9:16")
+
+    sanitized_spec = validate_and_clamp_spec(
+        raw_spec,
+        video_src=str(src_video.resolve()),
+        duration_sec=duration_sec,
+        fps=int(raw_spec.get("fps") or fps),
+        aspect_ratio=aspect_ratio,
+        theme_override=str(raw_spec.get("theme") or "slate_crimson"),
+        fallback_theme="slate_crimson",
+        sfx_whoosh_src=str((_MOTION_SFX_DIR / "whoosh.wav").resolve()) if (_MOTION_SFX_DIR / "whoosh.wav").is_file() else None,
+        sfx_pop_src=str((_MOTION_SFX_DIR / "pop.wav").resolve()) if (_MOTION_SFX_DIR / "pop.wav").is_file() else None,
+    )
+
+    job_id = f"motion_{uuid.uuid4().hex[:10]}"
+    cancel_event = threading.Event()
+    with _MOTION_RENDER_LOCK:
+        _prune_motion_jobs_locked()
+        active_other = next(
+            (j for j in _MOTION_RENDER_JOBS.values() if j.get("status") in ("queued", "running")),
+            None,
+        )
+        if active_other is not None:
+            return jsonify({
+                "error": "Render motion lain masih berjalan. Tunggu selesai atau batalkan dulu.",
+                "active_job_id": active_other.get("job_id"),
+            }), 409
+
+        _MOTION_CANCEL_FLAGS[job_id] = cancel_event
+        _MOTION_RENDER_JOBS[job_id] = {
+            "job_id": job_id,
+            "session_folder": session_folder,
+            "clip_index": clip_index,
+            "status": "queued",
+            "stage": "Menyiapkan render motion...",
+            "progress": 2,
+            "quality": quality,
+            "output_url": None,
+            "filename": None,
+            "size_bytes": None,
+            "hook_mask_url": None,
+            "hook_mask_start_sec": None,
+            "error": None,
+            "_created_at": time.time(),
+        }
+
+    def _run_worker() -> None:
+        motion_dir = video_path.parent / "_motion"
+        motion_dir.mkdir(parents=True, exist_ok=True)
+        out_name = f"{video_path.stem}_motion.mp4"
+        out_mp4 = video_path.parent / out_name
+        staged_mp4 = motion_dir / f"{video_path.stem}_motion.tmp_{job_id}.mp4"
+        render_props_file = motion_dir / f"{video_path.stem}_render_props_{job_id}.json"
+
+        # Persist web-normalized spec immediately so edits survive modal close / refresh
+        web_snapshot, _, _ = _normalize_spec_for_web(
+            sanitized_spec, session_folder, src_video, src_web_url, motion_dir, video_path.stem
+        )
+        _save_motion_spec_snapshot(motion_dir, video_path.stem, web_snapshot)
+
+        timed_out = threading.Event()
+
+        def _mark_cancelled() -> None:
+            with _MOTION_RENDER_LOCK:
+                if job_id in _MOTION_RENDER_JOBS:
+                    _MOTION_RENDER_JOBS[job_id].update({
+                        "status": "cancelled",
+                        "stage": "Render Motion Hybrid dibatalkan.",
+                        "error": None,
+                    })
+
+        try:
+            if cancel_event.is_set():
+                _mark_cancelled()
+                return
+
+            hook_window = find_hook_mask_window(sanitized_spec) if prepare_mask else None
+            if hook_window is not None:
+                cached_mask, cached_start = _get_valid_hook_mask(
+                    src_video, motion_dir, video_path.stem, hook_window
+                )
+                if cached_mask is None or cached_start is None:
+                    with _MOTION_RENDER_LOCK:
+                        _MOTION_RENDER_JOBS[job_id]["status"] = "running"
+                        _MOTION_RENDER_JOBS[job_id]["stage"] = f"Masking kepala hook ({hook_window[0]}s–{hook_window[1]}s)..."
+                        _MOTION_RENDER_JOBS[job_id]["progress"] = 8
+
+                    def _register_matting_proc(p: Any) -> None:
+                        with _MOTION_RENDER_LOCK:
+                            _MOTION_RENDER_PROCS[job_id] = p
+                        if cancel_event.is_set():
+                            _kill_process_tree(p)
+
+                    cached_mask = prepare_hook_matting(
+                        src_video,
+                        motion_dir,
+                        hook_window[0],
+                        hook_window[1],
+                        on_proc_start=_register_matting_proc,
+                    )
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
+                    _write_hook_mask_meta(src_video, motion_dir, video_path.stem, hook_window[0], hook_window[1])
+                    cached_start = hook_window[0]
+
+                sanitized_spec["foregroundMaskVideoSrc"] = str(cached_mask.resolve())
+                sanitized_spec["foregroundMaskStartSec"] = cached_start
+                mask_rev = int(cached_mask.stat().st_mtime)
+                mask_web_url = f"/output/{session_folder}/_motion/{cached_mask.name}?v={mask_rev}"
+                with _MOTION_RENDER_LOCK:
+                    _MOTION_RENDER_JOBS[job_id]["hook_mask_url"] = mask_web_url
+                    _MOTION_RENDER_JOBS[job_id]["hook_mask_start_sec"] = cached_start
+
+            if cancel_event.is_set():
+                _mark_cancelled()
+                return
+
+            render_props_file.write_text(json.dumps(sanitized_spec, indent=2), encoding="utf-8")
+
+            with _MOTION_RENDER_LOCK:
+                _MOTION_RENDER_JOBS[job_id]["status"] = "running"
+                _MOTION_RENDER_JOBS[job_id]["stage"] = "Merender video Motion Hybrid via Remotion..."
+                _MOTION_RENDER_JOBS[job_id]["progress"] = 18
+
+            cmd = [
+                "node",
+                str(_MOTION_RENDER_SCRIPT),
+                "--props", str(render_props_file),
+                "--out", str(staged_mp4),
+                "--scale", str(scale),
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            with _MOTION_RENDER_LOCK:
+                _MOTION_RENDER_PROCS[job_id] = proc
+            if cancel_event.is_set():
+                _kill_process_tree(proc)
+
+            def _on_timeout() -> None:
+                timed_out.set()
+                _kill_process_tree(proc)
+
+            watchdog = threading.Timer(_MOTION_RENDER_TIMEOUT_SEC, _on_timeout)
+            watchdog.daemon = True
+            watchdog.start()
+
+            tail_lines: List[str] = []
+            try:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    tail_lines.append(line)
+                    if len(tail_lines) > 25:
+                        tail_lines.pop(0)
+                    if line.startswith("BUNDLE_BUILD_START"):
+                        with _MOTION_RENDER_LOCK:
+                            _MOTION_RENDER_JOBS[job_id]["stage"] = "Membangun cache bundle Remotion..."
+                    elif line.startswith("PROGRESS "):
+                        parts = line.split()
+                        if len(parts) >= 4:
+                            try:
+                                pct = int(parts[3])
+                                mapped = 18 + int(round(pct * 0.80))
+                                with _MOTION_RENDER_LOCK:
+                                    _MOTION_RENDER_JOBS[job_id]["progress"] = min(98, mapped)
+                                    _MOTION_RENDER_JOBS[job_id]["stage"] = f"Merender frame {parts[1]}/{parts[2]} ({pct}%)..."
+                            except ValueError:
+                                pass
+                ret = proc.wait()
+            finally:
+                watchdog.cancel()
+
+            if cancel_event.is_set():
+                _mark_cancelled()
+                return
+            if timed_out.is_set():
+                raise RuntimeError(f"Render Remotion timeout setelah {_MOTION_RENDER_TIMEOUT_SEC} detik.")
+            if ret != 0 or not staged_mp4.is_file() or staged_mp4.stat().st_size == 0:
+                err_lines = [ln for ln in tail_lines if not ln.startswith("at ") and not ln.startswith("PROGRESS ") and not ln.startswith("BUNDLE_")]
+                summary = " | ".join((err_lines[-4:] or tail_lines[-4:]))
+                raise RuntimeError(summary or f"Remotion exit code {ret}")
+
+            os.replace(str(staged_mp4), str(out_mp4))
+            size_bytes = out_mp4.stat().st_size
+            web_url = f"/output/{session_folder}/{out_name}?v={int(time.time())}"
+            with _MOTION_RENDER_LOCK:
+                _MOTION_RENDER_JOBS[job_id].update({
+                    "status": "completed",
+                    "stage": "Render Motion Hybrid selesai.",
+                    "progress": 100,
+                    "output_url": web_url,
+                    "filename": out_name,
+                    "size_bytes": size_bytes,
+                })
+        except Exception as exc:
+            if cancel_event.is_set():
+                _mark_cancelled()
+            else:
+                with _MOTION_RENDER_LOCK:
+                    _MOTION_RENDER_JOBS[job_id].update({
+                        "status": "failed",
+                        "stage": "Gagal merender Motion Hybrid.",
+                        "error": str(exc),
+                    })
+        finally:
+            with _MOTION_RENDER_LOCK:
+                _MOTION_RENDER_PROCS.pop(job_id, None)
+            staged_mp4.unlink(missing_ok=True)
+            render_props_file.unlink(missing_ok=True)
+
+    threading.Thread(target=_run_worker, daemon=True).start()
+    return jsonify({"job_id": job_id, "status": "queued"}), 202
+
+
+@app.route("/api/clips/motion/jobs/<job_id>", methods=["GET"])
+def api_motion_render_status(job_id: str):
+    with _MOTION_RENDER_LOCK:
+        job = _MOTION_RENDER_JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "Job render motion tidak ditemukan."}), 404
+        return jsonify(_public_motion_job(job))
+
+
+@app.route("/api/clips/motion/jobs/<job_id>/cancel", methods=["POST"])
+def api_motion_render_cancel(job_id: str):
+    with _MOTION_RENDER_LOCK:
+        job = _MOTION_RENDER_JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "Job render motion tidak ditemukan."}), 404
+        if job.get("status") not in ("queued", "running"):
+            return jsonify(_public_motion_job(job))
+        ev = _MOTION_CANCEL_FLAGS.get(job_id)
+        if ev is not None:
+            ev.set()
+        proc = _MOTION_RENDER_PROCS.get(job_id)
+        job.update({
+            "status": "cancelled",
+            "stage": "Membatalkan render Motion Hybrid...",
+            "error": None,
+        })
+        snapshot = _public_motion_job(job)
+    _kill_process_tree(proc)
+    return jsonify(snapshot)
+
+
+@app.route("/api/clips/motion/promote", methods=["POST"])
+def api_motion_promote():
+    data = request.get_json(silent=True) or {}
+    session_folder = str(data.get("session_folder") or "").strip()
+    try:
+        clip_index = int(data.get("clip_index") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"error": "clip_index harus angka."}), 400
+    revert = bool(data.get("revert", False))
+
+    video_path, short, _job_data, err = _resolve_motion_clip(session_folder, clip_index)
+    if err or video_path is None or short is None:
+        return jsonify({"error": err or "Klip tidak ditemukan."}), 404
+
+    with _MOTION_RENDER_LOCK:
+        busy_clip = any(
+            j.get("status") in ("queued", "running")
+            and j.get("session_folder") == session_folder
+            and j.get("clip_index") == clip_index
+            for j in _MOTION_RENDER_JOBS.values()
+        )
+    if busy_clip:
+        return jsonify({"error": "Render motion klip ini masih berjalan. Tunggu selesai dulu."}), 409
+
+    if not session_gate.register_editor_start(session_folder, clip_index):
+        return jsonify({"error": "Sesi sedang dihapus, tidak bisa memperbarui klip."}), 409
+
+    clip_lock = get_clip_lock(session_folder, clip_index)
+    if not clip_lock.acquire(blocking=False):
+        session_gate.unregister_editor_done(session_folder, clip_index)
+        return jsonify({"error": "Klip sedang diproses oleh proses edit lain."}), 409
+
+    rev_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    target_dir = video_path.parent
+    motion_dir = target_dir / "_motion"
+    base_dir = motion_dir / "base"
+    base_backup = base_dir / video_path.name
+    motion_mp4 = target_dir / f"{video_path.stem}_motion.mp4"
+    staged_copy = target_dir / f".tmp_motion_promote_{clip_index:02d}_{rev_id}.mp4"
+    rollback_backup = target_dir / f".bak_motion_promote_{clip_index:02d}_{rev_id}.mp4"
+    tmp_meta: Optional[Path] = None
+
+    try:
+        if revert:
+            if not base_backup.is_file():
+                return jsonify({"error": "Backup klip asli tidak ditemukan untuk dikembalikan."}), 404
+            verify_rendered_video(base_backup, min_duration=0.4)
+            shutil.copy2(str(base_backup), str(staged_copy))
+        else:
+            if not motion_mp4.is_file() or motion_mp4.stat().st_size == 0:
+                return jsonify({"error": "Hasil render Motion MP4 belum ada. Render dulu sebelum dipromosikan."}), 404
+            verify_rendered_video(motion_mp4, min_duration=0.4)
+            base_dir.mkdir(parents=True, exist_ok=True)
+            if not base_backup.is_file():
+                shutil.copy2(str(video_path), str(base_backup))
+            shutil.copy2(str(motion_mp4), str(staged_copy))
+
+        shutil.copy2(str(video_path), str(rollback_backup))
+        new_web_url = f"/output/{session_folder}/{video_path.name}?v={rev_id}"
+        new_promoted_flag = not revert
+
+        with get_session_lock(session_folder):
+            job_file = latest_job_file(target_dir)
+            if job_file is None and (target_dir / "job_data.json").is_file():
+                job_file = target_dir / "job_data.json"
+            if job_file is not None:
+                jdata = json.loads(job_file.read_text(encoding="utf-8"))
+                result_dict = jdata.get("result") if isinstance(jdata.get("result"), dict) else {}
+                shorts_list = result_dict.get("shorts") or []
+                for idx, s in enumerate(shorts_list):
+                    if not isinstance(s, dict):
+                        continue
+                    s_idx = s.get("clip_index") if isinstance(s.get("clip_index"), int) else (idx + 1)
+                    if s.get("filename") == video_path.name or s_idx == clip_index:
+                        shorts_list[idx] = {
+                            **s,
+                            "web_url": new_web_url,
+                            "rev_id": rev_id,
+                            "motion_promoted": new_promoted_flag,
+                        }
+                        break
+                jdata.setdefault("result", {})["shorts"] = shorts_list
+                tmp_meta = job_file.with_name(f"{job_file.name}.tmp_{rev_id}")
+                tmp_meta.write_text(json.dumps(jdata, indent=2), encoding="utf-8")
+
+            promoted_video = False
+            try:
+                os.replace(str(staged_copy), str(video_path))
+                promoted_video = True
+                if job_file is not None and tmp_meta is not None:
+                    os.replace(str(tmp_meta), str(job_file))
+            except Exception:
+                if promoted_video and rollback_backup.is_file():
+                    try:
+                        os.replace(str(rollback_backup), str(video_path))
+                    except Exception:
+                        pass
+                raise
+
+        if revert:
+            base_backup.unlink(missing_ok=True)
+        nobgm_backup = target_dir / f".nobgm_short_{clip_index:02d}.mp4"
+        nobgm_backup.unlink(missing_ok=True)
+
+        return jsonify({
+            "success": True,
+            "web_url": new_web_url,
+            "rev_id": rev_id,
+            "size_bytes": video_path.stat().st_size,
+            "is_promoted": new_promoted_flag,
+            "can_revert": base_backup.is_file(),
+        })
+    except Exception as exc:
+        return jsonify({"error": f"Gagal memperbarui klip utama: {exc}"}), 500
+    finally:
+        staged_copy.unlink(missing_ok=True)
+        rollback_backup.unlink(missing_ok=True)
+        if tmp_meta is not None:
+            tmp_meta.unlink(missing_ok=True)
+        try:
+            clip_lock.release()
+        finally:
+            session_gate.unregister_editor_done(session_folder, clip_index)
 
 
 @app.errorhandler(500)

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, type FC, type ChangeEvent, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense, type FC, type ChangeEvent, type ReactNode } from 'react';
 import {
   X,
   Play,
@@ -38,6 +38,10 @@ import { TranscriptCutEditor } from './TranscriptCutEditor';
 import { ClipTimeline } from './ClipTimeline';
 import ScoreBreakdownPanel from './ScoreBreakdownPanel';
 import { PublishStudioTab } from './PublishStudioTab';
+
+const MotionHybridTab = lazy(() =>
+  import('./MotionHybridTab').then((m) => ({ default: m.MotionHybridTab }))
+);
 import { parseVTT, formatTimeDisplay } from '../lib/vtt';
 import { VisualPresetPicker } from './VisualPresetPicker';
 import { FontFamilyPicker } from './FontFamilyPicker';
@@ -45,12 +49,13 @@ import { LiveSubtitleOverlay } from './LiveSubtitleOverlay';
 import { normalizePresetId } from '../lib/textPresets';
 import { getDefaultFontForPreset } from '../lib/fontFamilyLibrary';
 
-type EditorTab = 'trim' | 'subtitle' | 'framing' | 'export' | 'publish';
+type EditorTab = 'trim' | 'subtitle' | 'framing' | 'motion' | 'export' | 'publish';
 
 const TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'trim', label: 'Trim' },
   { id: 'subtitle', label: 'Subtitle' },
   { id: 'framing', label: 'Framing' },
+  { id: 'motion', label: 'Motion' },
   { id: 'export', label: 'Ekspor' },
   { id: 'publish', label: 'Publish' },
 ];
@@ -127,7 +132,14 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   const [loadingVtt, setLoadingVtt] = useState<boolean>(false);
   const [showCues, setShowCues] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<EditorTab>('trim');
+  const [motionTabMounted, setMotionTabMounted] = useState<boolean>(false);
   const [cutRanges, setCutRanges] = useState<CutRange[]>([]);
+
+  useEffect(() => {
+    if (activeTab === 'motion') {
+      setMotionTabMounted(true);
+    }
+  }, [activeTab]);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -979,6 +991,37 @@ export const ClipEditor: FC<ClipEditorProps> = ({
     </div>
   );
 
+  const motionPanel = (
+    <div
+      role="tabpanel"
+      id="clip-panel-motion"
+      aria-labelledby="clip-tab-motion"
+      className={activeTab === 'motion' ? 'space-y-4' : 'hidden'}
+    >
+      {motionTabMounted && (
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center text-xs text-slate-400">
+              Memuat Motion Hybrid Studio...
+            </div>
+          }
+        >
+          <MotionHybridTab
+            clip={clip}
+            onVideoUrlUpdated={(newUrl, sizeBytes) => {
+              setBgmPreviewOverride({ baseUrl: clip.web_url, url: newUrl });
+              if (videoRef.current) {
+                videoRef.current.pause();
+                videoRef.current.load();
+              }
+              onVideoUrlUpdated?.(newUrl, sizeBytes);
+            }}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+
   const publishPanel = (
     <div
       role="tabpanel"
@@ -1050,6 +1093,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
       {trimPanel}
       {subtitlePanel}
       {framingPanel}
+      {motionPanel}
       {exportPanel}
       {publishPanel}
     </div>

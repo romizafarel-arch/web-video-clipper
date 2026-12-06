@@ -65,3 +65,15 @@ motion/reef-clipper-walkthrough/output/
 backend/data/
 backend/assets/bgm/
 backend/.playwright_profile/
+
+frontend/.remotion-bundle/
+
+# Motion Hybrid local prototypes, QA outputs, and auto-downloaded models
+motion/remotion-prototype/
+motion/qa_v2/
+motion/qa_v3/
+motion/v3_assets/
+motion/v4_assets/
+motion/*.mp4
+motion/*-spec.json
+backend/assets/models/selfie_segmenter.tflite

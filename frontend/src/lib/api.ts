@@ -1,3 +1,4 @@
+import type { HybridMotionSpec, HybridThemeId } from '../remotion/types';
 import type {
   AllModelsResponse,
   AppConfig,
@@ -846,6 +847,151 @@ export async function createQrTransfer(payload: QrTransferPayload): Promise<QrTr
     throw new Error(data.error || 'Gagal membuat QR transfer ke HP.');
   }
   return data as QrTransferResponse;
+}
+
+export interface MotionPlanResponse {
+  spec: HybridMotionSpec;
+  plan_source: 'ai_director' | 'heuristic_fallback';
+  footage_tone: {
+    tone: string;
+    mean_luma: number;
+    warmth: number;
+  };
+  word_count: number;
+  has_hook_mask: boolean;
+  hook_mask_start_sec: number | null;
+}
+
+export interface MotionRenderedOutput {
+  url: string;
+  filename: string;
+  size_bytes: number;
+  is_stale: boolean;
+}
+
+export interface MotionRenderJobStatus {
+  job_id: string;
+  session_folder?: string;
+  clip_index?: number;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  stage: string;
+  progress: number;
+  quality: 'fast' | 'final';
+  output_url: string | null;
+  filename: string | null;
+  size_bytes: number | null;
+  hook_mask_url: string | null;
+  hook_mask_start_sec: number | null;
+  error: string | null;
+}
+
+export interface MotionStateResponse {
+  spec: HybridMotionSpec | null;
+  has_hook_mask: boolean;
+  hook_mask_start_sec: number | null;
+  rendered_output: MotionRenderedOutput | null;
+  is_promoted: boolean;
+  can_revert: boolean;
+  active_job: MotionRenderJobStatus | null;
+}
+
+export interface MotionPromoteResponse {
+  success: boolean;
+  web_url: string;
+  rev_id: string;
+  size_bytes: number;
+  is_promoted: boolean;
+  can_revert: boolean;
+}
+
+export async function fetchClipMotionState(
+  sessionFolder: string,
+  clipIndex: number
+): Promise<MotionStateResponse> {
+  const qs = new URLSearchParams({
+    session_folder: sessionFolder,
+    clip_index: String(clipIndex),
+  });
+  const res = await fetch(`/api/clips/motion/state?${qs.toString()}`);
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memuat state Motion Hybrid.');
+  }
+  return data as MotionStateResponse;
+}
+
+export async function planClipMotion(payload: {
+  session_folder: string;
+  clip_index: number;
+  theme_override?: HybridThemeId | null;
+  use_ai?: boolean;
+}): Promise<MotionPlanResponse> {
+  const res = await fetch('/api/clips/motion/plan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membuat rencana Motion Hybrid.');
+  }
+  return data as MotionPlanResponse;
+}
+
+export async function startClipMotionRender(payload: {
+  session_folder: string;
+  clip_index: number;
+  spec: HybridMotionSpec;
+  quality: 'fast' | 'final';
+  prepare_hook_mask?: boolean;
+}): Promise<{ job_id: string; status: string }> {
+  const res = await fetch('/api/clips/motion/render', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memulai render Motion Hybrid.');
+  }
+  return data as { job_id: string; status: string };
+}
+
+export async function fetchClipMotionJob(jobId: string): Promise<MotionRenderJobStatus> {
+  const res = await fetch(`/api/clips/motion/jobs/${encodeURIComponent(jobId)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal membaca status render Motion Hybrid.');
+  }
+  return data as MotionRenderJobStatus;
+}
+
+export async function cancelClipMotionJob(jobId: string): Promise<MotionRenderJobStatus> {
+  const res = await fetch(`/api/clips/motion/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal membatalkan render Motion Hybrid.');
+  }
+  return data as MotionRenderJobStatus;
+}
+
+export async function promoteClipMotion(payload: {
+  session_folder: string;
+  clip_index: number;
+  revert?: boolean;
+}): Promise<MotionPromoteResponse> {
+  const res = await fetch('/api/clips/motion/promote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal memperbarui klip utama.');
+  }
+  return data as MotionPromoteResponse;
 }
 
 
