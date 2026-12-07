@@ -196,7 +196,12 @@ def _clean_short(text: object, max_chars: int = 36) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(s) <= max_chars:
         return s
-    return s[: max_chars - 1].rstrip() + "…"
+    cut = s[: max_chars - 1]
+    if " " in cut:
+        word_cut = cut.rsplit(" ", 1)[0].rstrip(" ,.;:!?-")
+        if len(word_cut) >= max(4, max_chars // 2):
+            return word_cut + "…"
+    return cut.rstrip(" ,.;:!?-") + "…"
 
 
 def _clamp_int(val: object, lo: int, hi: int, default: int) -> int:

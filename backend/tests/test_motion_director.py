@@ -5,11 +5,18 @@ import json
 
 from shorts_generator.motion_director import (
     VALID_THEMES,
+    _clean_short,
     find_hook_mask_window,
     generate_hybrid_motion_spec,
     recommend_theme,
     validate_and_clamp_spec,
 )
+
+
+def test_clean_short_breaks_on_word_boundary():
+    out = _clean_short("BISEXUAL, AND TRANSGENDER ALLIANCE", 28)
+    assert out == "BISEXUAL, AND TRANSGENDER…"
+    assert len(out) <= 28
 
 
 def test_recommend_theme_matches_content_context():

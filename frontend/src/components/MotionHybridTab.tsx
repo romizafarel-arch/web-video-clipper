@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
-import { Player } from '@remotion/player';
+import { Player, type PlayerRef } from '@remotion/player';
 import {
   AlertCircle,
   CheckCircle2,
@@ -31,6 +31,7 @@ import { HybridMotionComposition } from '../remotion/HybridMotionComposition';
 import { HYBRID_THEMES } from '../remotion/themes';
 import {
   resolveCanvasSize,
+  type ExplainerPayload,
   type HybridMotionSpec,
   type HybridScene,
   type HybridThemeId,
@@ -150,6 +151,7 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   const [isPromoting, setIsPromoting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
+  const playerRef = useRef<PlayerRef | null>(null);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -231,7 +233,7 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         if (!alive) return;
         setSpec(state.spec);
         setShowMotionCaptions(
-          state.spec ? !Boolean(state.spec.hideTalkingCaptions) : !hasBurnedSubtitles
+          state.spec ? !state.spec.hideTalkingCaptions : !hasBurnedSubtitles
         );
         setRenderedOutput(state.rendered_output);
         setIsPromoted(state.is_promoted);
@@ -348,6 +350,32 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         }),
       };
     });
+  };
+
+  const handleExplainerPayload = (
+    sceneId: string,
+    updater: (payload: ExplainerPayload) => ExplainerPayload
+  ) => {
+    setSpec((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        scenes: prev.scenes.map((sc) =>
+          sc.id === sceneId && sc.kind === 'explainer'
+            ? { ...sc, payload: updater(sc.payload) }
+            : sc
+        ),
+      };
+    });
+  };
+
+  const handleSeekToScene = (sc: HybridScene) => {
+    if (!effectiveSpec || !playerRef.current) return;
+    const fps = effectiveSpec.fps || 30;
+    const previewMs = sc.startMs + Math.min(900, Math.round((sc.endMs - sc.startMs) * 0.35));
+    const maxFrame = Math.max(0, effectiveSpec.durationInFrames - 1);
+    const targetFrame = Math.max(0, Math.min(maxFrame, Math.round((previewMs / 1000) * fps)));
+    playerRef.current.seekTo(targetFrame);
   };
 
   const handleStartRender = async () => {
@@ -500,6 +528,7 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
             </div>
             <div className="mx-auto w-full max-w-[300px] overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
               <Player
+                ref={playerRef}
                 component={HybridMotionComposition}
                 inputProps={effectiveSpec}
                 durationInFrames={Math.max(30, effectiveSpec.durationInFrames)}
@@ -584,9 +613,14 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] text-slate-400">
+                        <button
+                          type="button"
+                          onClick={() => handleSeekToScene(sc)}
+                          title="Lompat preview ke scene ini"
+                          className="cursor-pointer rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[11px] text-slate-300 transition-colors hover:border-violet-400/50 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                        >
                           {formatRange(sc.startMs, sc.endMs)}
-                        </span>
+                        </button>
                         {isExplainer && (
                           <button
                             type="button"
@@ -624,23 +658,242 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                     )}
 
                     {isExplainer && !isDisabled && headline && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          value={headline.primary}
-                          onChange={(e) => handleExplainerEdit(sc.id, 'primary', e.target.value)}
-                          placeholder="Judul utama"
-                          className={INPUT_CLS}
-                          aria-label="Judul scene explainer"
-                        />
-                        <input
-                          type="text"
-                          value={headline.secondary}
-                          onChange={(e) => handleExplainerEdit(sc.id, 'secondary', e.target.value)}
-                          placeholder="Kata highlight"
-                          className={INPUT_CLS}
-                          aria-label="Highlight scene explainer"
-                        />
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={headline.primary}
+                            onChange={(e) => handleExplainerEdit(sc.id, 'primary', e.target.value)}
+                            placeholder="Judul utama"
+                            className={INPUT_CLS}
+                            aria-label="Judul scene explainer"
+                          />
+                          <input
+                            type="text"
+                            value={headline.secondary}
+                            onChange={(e) => handleExplainerEdit(sc.id, 'secondary', e.target.value)}
+                            placeholder="Kata highlight"
+                            className={INPUT_CLS}
+                            aria-label="Highlight scene explainer"
+                          />
+                        </div>
+
+                        {sc.payload.archetype === 'pill_stack' && (
+                          <div className="space-y-1.5">
+                            {sc.payload.items.map((item, itemIdx) => (
+                              <input
+                                key={`${sc.id}-pill-${itemIdx}`}
+                                type="text"
+                                value={item.label}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'pill_stack'
+                                      ? {
+                                          ...p,
+                                          items: p.items.map((it, i) =>
+                                            i === itemIdx ? { ...it, label: val } : it
+                                          ),
+                                        }
+                                      : p
+                                  );
+                                }}
+                                placeholder={`Poin #${itemIdx + 1}`}
+                                className={INPUT_CLS}
+                                aria-label={`Poin ${itemIdx + 1} explainer`}
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {sc.payload.archetype === 'metric_counter' && (
+                          <div className="space-y-1.5">
+                            <div className="grid grid-cols-4 gap-2">
+                              <input
+                                type="text"
+                                value={sc.payload.prefix || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metric_counter' ? { ...p, prefix: val } : p
+                                  );
+                                }}
+                                placeholder="Prefix"
+                                className={INPUT_CLS}
+                                aria-label="Prefix angka counter"
+                              />
+                              <input
+                                type="number"
+                                value={sc.payload.valueFrom}
+                                onChange={(e) => {
+                                  const num = Number(e.target.value);
+                                  if (!Number.isFinite(num)) return;
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metric_counter' ? { ...p, valueFrom: num } : p
+                                  );
+                                }}
+                                placeholder="Dari"
+                                className={INPUT_CLS}
+                                aria-label="Nilai awal counter"
+                              />
+                              <input
+                                type="number"
+                                value={sc.payload.valueTo}
+                                onChange={(e) => {
+                                  const num = Number(e.target.value);
+                                  if (!Number.isFinite(num)) return;
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metric_counter' ? { ...p, valueTo: num } : p
+                                  );
+                                }}
+                                placeholder="Ke"
+                                className={INPUT_CLS}
+                                aria-label="Nilai akhir counter"
+                              />
+                              <input
+                                type="text"
+                                value={sc.payload.suffix || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metric_counter' ? { ...p, suffix: val } : p
+                                  );
+                                }}
+                                placeholder="Suffix"
+                                className={INPUT_CLS}
+                                aria-label="Suffix angka counter"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={sc.payload.bottomCaption}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                handleExplainerPayload(sc.id, (p) =>
+                                  p.archetype === 'metric_counter' ? { ...p, bottomCaption: val } : p
+                                );
+                              }}
+                              placeholder="Caption bawah counter"
+                              className={INPUT_CLS}
+                              aria-label="Caption bawah counter"
+                            />
+                          </div>
+                        )}
+
+                        {sc.payload.archetype === 'process_cycle' && (
+                          <div className="space-y-1.5">
+                            {sc.payload.steps.map((step, stepIdx) => (
+                              <div key={`${sc.id}-step-${stepIdx}`} className="grid grid-cols-3 gap-2">
+                                <input
+                                  type="text"
+                                  value={step.badge}
+                                  onChange={(e) => {
+                                    const val = e.target.value.toUpperCase();
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'process_cycle'
+                                        ? {
+                                            ...p,
+                                            steps: p.steps.map((st, i) =>
+                                              i === stepIdx ? { ...st, badge: val } : st
+                                            ),
+                                          }
+                                        : p
+                                    );
+                                  }}
+                                  placeholder={`Badge #${stepIdx + 1}`}
+                                  className={INPUT_CLS}
+                                  aria-label={`Badge langkah ${stepIdx + 1}`}
+                                />
+                                <input
+                                  type="text"
+                                  value={step.label}
+                                  onChange={(e) => {
+                                    const val = e.target.value.toUpperCase();
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'process_cycle'
+                                        ? {
+                                            ...p,
+                                            steps: p.steps.map((st, i) =>
+                                              i === stepIdx ? { ...st, label: val } : st
+                                            ),
+                                          }
+                                        : p
+                                    );
+                                  }}
+                                  placeholder={`Langkah #${stepIdx + 1}`}
+                                  className={`${INPUT_CLS} col-span-2`}
+                                  aria-label={`Label langkah ${stepIdx + 1}`}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {sc.payload.archetype === 'surface_vs_depth' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={sc.payload.surfaceTitle}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                handleExplainerPayload(sc.id, (p) =>
+                                  p.archetype === 'surface_vs_depth' ? { ...p, surfaceTitle: val } : p
+                                );
+                              }}
+                              placeholder="Teks luar (surface)"
+                              className={INPUT_CLS}
+                              aria-label="Teks permukaan"
+                            />
+                            <input
+                              type="text"
+                              value={sc.payload.depthLabel}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                handleExplainerPayload(sc.id, (p) =>
+                                  p.archetype === 'surface_vs_depth' ? { ...p, depthLabel: val } : p
+                                );
+                              }}
+                              placeholder="Label dalam (depth)"
+                              className={INPUT_CLS}
+                              aria-label="Label kedalaman"
+                            />
+                          </div>
+                        )}
+
+                        {sc.payload.archetype === 'metaphor_stage' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={sc.payload.statusCard.beforeText}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                handleExplainerPayload(sc.id, (p) =>
+                                  p.archetype === 'metaphor_stage'
+                                    ? { ...p, statusCard: { ...p.statusCard, beforeText: val } }
+                                    : p
+                                );
+                              }}
+                              placeholder="Status sebelum"
+                              className={INPUT_CLS}
+                              aria-label="Status sebelum analogi"
+                            />
+                            <input
+                              type="text"
+                              value={sc.payload.statusCard.afterText}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                handleExplainerPayload(sc.id, (p) =>
+                                  p.archetype === 'metaphor_stage'
+                                    ? { ...p, statusCard: { ...p.statusCard, afterText: val } }
+                                    : p
+                                );
+                              }}
+                              placeholder="Status sesudah"
+                              className={INPUT_CLS}
+                              aria-label="Status sesudah analogi"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
