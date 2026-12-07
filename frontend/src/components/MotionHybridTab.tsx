@@ -158,7 +158,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   const [planMeta, setPlanMeta] = useState<Omit<MotionPlanResponse, 'spec'> | null>(null);
   const [spec, setSpec] = useState<HybridMotionSpec | null>(null);
   const [disabledIds, setDisabledIds] = useState<Record<string, boolean>>({});
-  const [isLoadingState, setIsLoadingState] = useState(false);
+  const clipKey = clip.session_folder ? `${clip.session_folder}:${clip.clip_index}` : '';
+  const [loadedClipKey, setLoadedClipKey] = useState<string>('');
+  const isLoadingState = Boolean(clipKey) && loadedClipKey !== clipKey;
   const [isPlanning, setIsPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
 
@@ -246,13 +248,12 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
 
     let alive = true;
     stopPolling();
-    setIsLoadingState(true);
-    setPlanError(null);
-    setDisabledIds({});
 
     fetchClipMotionState(folder, clipIndex)
       .then((state) => {
         if (!alive) return;
+        setPlanError(null);
+        setDisabledIds({});
         setSpec(state.spec);
         setShowMotionCaptions(
           state.spec?.hideTalkingCaptions !== undefined
@@ -271,16 +272,18 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         }
       })
       .catch(() => {
-        // Fresh clip with no saved motion state yet
+        if (!alive) return;
+        setPlanError(null);
+        setDisabledIds({});
       })
       .finally(() => {
-        if (alive) setIsLoadingState(false);
+        if (alive) setLoadedClipKey(clipKey);
       });
 
     return () => {
       alive = false;
     };
-  }, [clip.session_folder, clip.clip_index, hasBurnedSubtitles, startPollingJob, stopPolling]);
+  }, [clip.session_folder, clip.clip_index, clipKey, hasBurnedSubtitles, startPollingJob, stopPolling]);
 
   const effectiveSpec = useMemo<HybridMotionSpec | null>(() => {
     if (!spec) return null;

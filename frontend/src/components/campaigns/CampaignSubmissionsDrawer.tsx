@@ -73,7 +73,6 @@ export const CampaignSubmissionsDrawer: FC<CampaignSubmissionsDrawerProps> = ({
   onCampaignUpdated,
 }) => {
   const [submissions, setSubmissions] = useState<CampaignSubmission[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [platform, setPlatform] = useState<PublishPlatform>('tiktok');
@@ -87,17 +86,24 @@ export const CampaignSubmissionsDrawer: FC<CampaignSubmissionsDrawerProps> = ({
   const [viewsDrafts, setViewsDrafts] = useState<Record<string, string>>({});
   const panelRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!campaign) return;
-    let active = true;
-    setIsLoading(true);
+  const [loadedCampaignId, setLoadedCampaignId] = useState<string | null>(null);
+  const campaignId = campaign?.id ?? null;
+  const isLoading = Boolean(campaignId) && loadedCampaignId !== campaignId;
+  const [prevCampaignId, setPrevCampaignId] = useState<string | null>(campaignId);
+  if (prevCampaignId !== campaignId) {
+    setPrevCampaignId(campaignId);
     setLoadError(null);
     setPostUrl('');
     setClipTitle('');
     setViewsInput('0');
     setPayoutStatus('pending');
+  }
 
-    fetchCampaignSubmissions(campaign.id)
+  useEffect(() => {
+    if (!campaignId) return;
+    let active = true;
+
+    fetchCampaignSubmissions(campaignId)
       .then((res) => {
         if (!active) return;
         setSubmissions(res.submissions);
@@ -112,13 +118,13 @@ export const CampaignSubmissionsDrawer: FC<CampaignSubmissionsDrawerProps> = ({
         setLoadError(err instanceof Error ? err.message : 'Gagal memuat submission.');
       })
       .finally(() => {
-        if (active) setIsLoading(false);
+        if (active) setLoadedCampaignId(campaignId);
       });
 
     return () => {
       active = false;
     };
-  }, [campaign?.id]);
+  }, [campaignId]);
 
   useEffect(() => {
     if (!campaign) return;

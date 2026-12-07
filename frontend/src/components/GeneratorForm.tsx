@@ -59,7 +59,7 @@ export interface QuickSampleUrl {
   aspectRatio: string;
 }
 
-export const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
+const QUICK_SAMPLE_URLS: QuickSampleUrl[] = [
   {
     id: 'podcast',
     label: 'Podcast Dialog',
@@ -234,9 +234,9 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
   const [isTestingModel, setIsTestingModel] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
-  // Sync state when config updates
-  useEffect(() => {
-    if (!config) return;
+  const [prevConfig, setPrevConfig] = useState(config);
+  if (config && config !== prevConfig) {
+    setPrevConfig(config);
     if (config.llm_provider === 'openai' || config.llm_provider === 'gemini') {
       setLlmProvider(config.llm_provider as LLMProvider);
     }
@@ -267,35 +267,44 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
     if (typeof config.auto_delete_source_video === 'boolean') {
       setAutoDeleteSource(config.auto_delete_source_video);
     }
-  }, [config]);
+  }
 
-  // Load models from API
+  const campaignSourceKey = activeCampaign
+    ? `${activeCampaign.id}:${activeCampaign.source_url ?? ''}`
+    : '';
+  const [prevCampaignSourceKey, setPrevCampaignSourceKey] = useState(campaignSourceKey);
+  if (campaignSourceKey !== prevCampaignSourceKey) {
+    setPrevCampaignSourceKey(campaignSourceKey);
+    if (activeCampaign?.source_url) {
+      setUrl(activeCampaign.source_url);
+    }
+  }
+
+  const applyFetchedModels = (provider: LLMProvider, data: unknown, notify: boolean) => {
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray((data as { models?: ModelOption[] })?.models)
+        ? (data as { models: ModelOption[] }).models
+        : [];
+    if (list.length === 0) return;
+
+    if (provider === 'gemini') {
+      setGeminiModels(list);
+      setGeminiModel((curr) => (list.some((m) => m.id === curr) ? curr : list[0].id));
+    } else {
+      setOpenaiModels(list);
+      setOpenaiModel((curr) => (list.some((m) => m.id === curr) ? curr : list[0].id));
+    }
+    if (notify) {
+      toast.success(`Daftar model ${provider.toUpperCase()} diperbarui (${list.length} model).`);
+    }
+  };
+
   const loadModels = async (forceRefresh: boolean = false) => {
     setIsFetchingModels(true);
     try {
       const data = await fetchModels(llmProvider, forceRefresh);
-      const list = Array.isArray(data)
-        ? data
-        : Array.isArray((data as unknown as { models: ModelOption[] })?.models)
-        ? (data as unknown as { models: ModelOption[] }).models
-        : [];
-
-      if (list && list.length > 0) {
-        if (llmProvider === 'gemini') {
-          setGeminiModels(list);
-          if (!list.some((m) => m.id === geminiModel)) {
-            setGeminiModel(list[0].id);
-          }
-        } else {
-          setOpenaiModels(list);
-          if (!list.some((m) => m.id === openaiModel)) {
-            setOpenaiModel(list[0].id);
-          }
-        }
-        if (forceRefresh) {
-          toast.success(`Daftar model ${llmProvider.toUpperCase()} diperbarui (${list.length} model).`);
-        }
-      }
+      applyFetchedModels(llmProvider, data, forceRefresh);
     } catch {
       if (forceRefresh) {
         toast.error('Gagal mengambil daftar model dari server.');
@@ -305,16 +314,19 @@ export const GeneratorForm: FC<GeneratorFormProps> = ({
     }
   };
 
-  // Auto-fetch on mount & when provider changes
   useEffect(() => {
-    loadModels(false);
+    let alive = true;
+    fetchModels(llmProvider, false)
+      .then((data) => {
+        if (alive) applyFetchedModels(llmProvider, data, false);
+      })
+      .catch(() => {
+        // Fallback to default model options when server is unreachable
+      });
+    return () => {
+      alive = false;
+    };
   }, [llmProvider]);
-
-  useEffect(() => {
-    if (activeCampaign?.source_url) {
-      setUrl(activeCampaign.source_url);
-    }
-  }, [activeCampaign?.id, activeCampaign?.source_url]);
 
   const handleTestModel = async () => {
     setIsTestingModel(true);

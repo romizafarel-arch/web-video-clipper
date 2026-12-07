@@ -26,7 +26,7 @@ export interface SubtitleVideoPreviewProps {
   fontSizeScale?: SubtitleFontSizeScale | number;
 }
 
-export const getIllustrationVideoUrl = (
+const getIllustrationVideoUrl = (
   aspectRatio: string,
   framingMode: FramingMode = 'podcast'
 ): string => {
@@ -98,11 +98,15 @@ export const SubtitleVideoPreview: FC<SubtitleVideoPreviewProps> = ({
     });
   }, []);
 
-  // Reset playback state only when switching to a different preview video source.
-  useEffect(() => {
+  const [prevVideoUrl, setPrevVideoUrl] = useState(resolvedVideoUrl);
+  if (prevVideoUrl !== resolvedVideoUrl) {
+    setPrevVideoUrl(resolvedVideoUrl);
     setHasVideoError(false);
     setVideoLoaded(false);
     setCurrentTime(0);
+  }
+
+  useEffect(() => {
     if (videoRef.current) {
       videoRef.current.currentTime = 0;
       if (isPlayingRef.current) {

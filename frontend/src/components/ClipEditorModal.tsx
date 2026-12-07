@@ -129,17 +129,12 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   const [title, setTitle] = useState<string>(() => clip.title || `Klip #${clip.clip_index || 1}`);
 
   const [cues, setCues] = useState<SubtitleCue[]>([]);
-  const [loadingVtt, setLoadingVtt] = useState<boolean>(false);
+  const [loadedVttUrl, setLoadedVttUrl] = useState<string | null>(null);
+  const loadingVtt = Boolean(clip.vtt_url) && loadedVttUrl !== clip.vtt_url;
   const [showCues, setShowCues] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<EditorTab>('trim');
   const [motionTabMounted, setMotionTabMounted] = useState<boolean>(false);
   const [cutRanges, setCutRanges] = useState<CutRange[]>([]);
-
-  useEffect(() => {
-    if (activeTab === 'motion') {
-      setMotionTabMounted(true);
-    }
-  }, [activeTab]);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -155,9 +150,8 @@ export const ClipEditor: FC<ClipEditorProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playRangeTimerRef = useRef<number | null>(null);
-  const cuesBaselineRef = useRef<string>('[]');
-  // Values at mount; the dirty check compares against these.
-  const initialRef = useRef({
+  const [cuesBaseline, setCuesBaseline] = useState<string>('[]');
+  const [initial] = useState(() => ({
     startTime,
     endTime,
     aspectRatio,
@@ -168,7 +162,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
     fontFamily,
     burnSubtitles,
     title,
-  });
+  }));
 
   const origStart = clip.start_time ?? 0;
   const origEnd = clip.end_time ?? 15;
@@ -176,11 +170,11 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   const serializeCues = (list: SubtitleCue[]) => JSON.stringify(list.map((c) => [c.start, c.end, c.text]));
 
   useEffect(() => {
-    if (!clip.vtt_url) return;
+    const vttUrl = clip.vtt_url;
+    if (!vttUrl) return;
 
     let isMounted = true;
-    setLoadingVtt(true);
-    fetch(clip.vtt_url)
+    fetch(vttUrl)
       .then((res) => {
         if (!res.ok) throw new Error('VTT file not found');
         return res.text();
@@ -188,7 +182,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
       .then((vttContent) => {
         if (!isMounted) return;
         const parsed = parseVTT(vttContent);
-        cuesBaselineRef.current = serializeCues(parsed);
+        setCuesBaseline(serializeCues(parsed));
         setCues(parsed);
       })
       .catch((err) => {
@@ -196,7 +190,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
         if (isMounted) setCues([]);
       })
       .finally(() => {
-        if (isMounted) setLoadingVtt(false);
+        if (isMounted) setLoadedVttUrl(vttUrl);
       });
 
     return () => {
@@ -388,7 +382,6 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   const currentDuration = Math.max(0, endTime - startTime);
   const isValidTiming = endTime > startTime && currentDuration >= 0.5;
 
-  const initial = initialRef.current;
   const changes: string[] = [];
   if (startTime !== initial.startTime || endTime !== initial.endTime) changes.push('Trim');
   if (cutRanges.length > 0) changes.push(`Potong transkrip (${cutRanges.length})`);
@@ -399,7 +392,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   ) {
     changes.push('Gaya subtitle');
   }
-  if (serializeCues(cues) !== cuesBaselineRef.current) changes.push('Teks subtitle');
+  if (serializeCues(cues) !== cuesBaseline) changes.push('Teks subtitle');
   if (
     aspectRatio !== initial.aspectRatio ||
     framingMode !== initial.framingMode ||
@@ -582,7 +575,10 @@ export const ClipEditor: FC<ClipEditorProps> = ({
           id={`clip-tab-${t.id}`}
           aria-selected={activeTab === t.id}
           aria-controls={`clip-panel-${t.id}`}
-          onClick={() => setActiveTab(t.id)}
+          onClick={() => {
+            setActiveTab(t.id);
+            if (t.id === 'motion') setMotionTabMounted(true);
+          }}
           className={`min-h-[44px] rounded-lg px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             activeTab === t.id
               ? 'bg-violet-600 font-bold text-white hover:bg-violet-700'

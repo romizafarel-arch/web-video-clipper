@@ -1,7 +1,7 @@
 import { loadFont as loadMontserrat } from '@remotion/google-fonts/Montserrat';
 import { loadFont as loadSora } from '@remotion/google-fonts/Sora';
 import { loadFont as loadSpaceMono } from '@remotion/google-fonts/SpaceMono';
-import type { HybridThemeId } from './types';
+import type { HybridThemeId, ToneVariant } from './types';
 
 const sora = loadSora('normal', { weights: ['500', '700', '800'], subsets: ['latin'] });
 const montserrat = loadMontserrat('normal', { weights: ['700', '800', '900'], subsets: ['latin'] });
@@ -206,4 +206,45 @@ export function getHybridTheme(
     return { ...base, accent: accentOverride, accentBright: accentOverride };
   }
   return base;
+}
+
+export const BOUNCE_SPRING = { damping: 13, stiffness: 175, mass: 0.75 };
+export const SMOOTH_SPRING = { damping: 18, stiffness: 140, mass: 0.85 };
+
+export function resolveToneColor(
+  tone: ToneVariant | undefined,
+  theme: HybridThemePalette
+): string {
+  switch (tone) {
+    case 'danger':
+      return theme.dangerBright;
+    case 'positive':
+      return theme.positive;
+    case 'warning':
+      return theme.warning;
+    case 'neutral':
+      return theme.inkPrimary;
+    case 'accent':
+    default:
+      return theme.accentBright;
+  }
+}
+
+export function resolveCardToneColors(
+  tone: ToneVariant | undefined,
+  theme: HybridThemePalette
+): { bg: string; fg: string; dot: string } {
+  switch (tone) {
+    case 'danger':
+      return { bg: 'rgba(239, 68, 68, 0.13)', fg: '#DC2626', dot: '#DC2626' };
+    case 'warning':
+      return { bg: 'rgba(217, 119, 6, 0.13)', fg: '#B45309', dot: '#D97706' };
+    case 'positive':
+      return { bg: 'rgba(16, 185, 129, 0.14)', fg: '#047857', dot: '#10B981' };
+    case 'neutral':
+      return { bg: 'rgba(15, 23, 42, 0.08)', fg: theme.cardInk, dot: theme.cardSubtle };
+    case 'accent':
+    default:
+      return { bg: 'rgba(15, 23, 42, 0.09)', fg: theme.accentDeep, dot: theme.accent };
+  }
 }

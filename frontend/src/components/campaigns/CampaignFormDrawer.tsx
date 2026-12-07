@@ -12,11 +12,11 @@ import { CAMPAIGN_PLATFORM_OPTIONS, buildDiscordLinks } from '../../lib/api';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import {
-  ScoreRing,
   tierMeta,
   type CampaignFormState,
   type ScorePreview,
 } from './campaignUtils';
+import { ScoreRing } from './ScoreRing';
 
 const FormSection: FC<{
   title: string;

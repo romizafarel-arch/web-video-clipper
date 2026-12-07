@@ -135,10 +135,12 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
     platform: 'motion_klip',
     url: '',
   });
-  syncTargetRef.current = {
-    platform: syncPlatform,
-    url: syncUrlOverride.trim(),
-  };
+  useEffect(() => {
+    syncTargetRef.current = {
+      platform: syncPlatform,
+      url: syncUrlOverride.trim(),
+    };
+  }, [syncPlatform, syncUrlOverride]);
 
   const loadSyncStatus = useCallback(async () => {
     setIsLoadingSyncStatus(true);

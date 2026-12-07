@@ -55,7 +55,6 @@ export const ChatWidget: FC = () => {
 
   useEffect(() => {
     if (!open) return;
-    setNudge(false);
     inputRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setOpen(false);
@@ -180,7 +179,13 @@ export const ChatWidget: FC = () => {
       <button
         type="button"
         className={`lp-chat-fab lp-btn lp-btn-primary${nudge ? ' is-nudge' : ''}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() =>
+          setOpen((o) => {
+            const next = !o;
+            if (next) setNudge(false);
+            return next;
+          })
+        }
         aria-expanded={open}
       >
         <svg

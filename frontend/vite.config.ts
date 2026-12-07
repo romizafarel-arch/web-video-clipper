@@ -15,6 +15,33 @@ export default defineConfig(({ mode }) => {
         '@': path.resolve(import.meta.dirname, './src'),
       },
     },
+    build: {
+      // Lazy-loaded @remotion/media (mediabunny) vendor chunk is ~877 kB minified
+      chunkSizeWarningLimit: 950,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'remotion-media',
+                test: /[\\/]node_modules[\\/]@remotion[\\/]media[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'remotion-player',
+                test: /[\\/]node_modules[\\/]@remotion[\\/](player|google-fonts)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'remotion-core',
+                test: /[\\/]node_modules[\\/]remotion[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       proxy: {

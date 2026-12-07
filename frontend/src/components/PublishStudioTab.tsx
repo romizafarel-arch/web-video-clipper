@@ -173,61 +173,76 @@ export const PublishStudioTab: FC<PublishStudioTabProps> = ({
     return null;
   }, [campaigns, selectedCampaignId, activeCampaign]);
 
-  const loadInitialData = useCallback(async () => {
+  const [reloadToken, setReloadToken] = useState<number>(0);
+  const dataKey = `${clip.session_folder}:${clip.clip_index}:${platform}:${activeCampaignId}:${reloadToken}`;
+  const [prevDataKey, setPrevDataKey] = useState<string>(dataKey);
+  if (prevDataKey !== dataKey) {
+    setPrevDataKey(dataKey);
     setLoadingDraft(true);
     setDraftError(null);
     setLoadingBgm(true);
     setBgmError(null);
+  }
 
-    try {
-      const [draftRes, campRes, bgmRes, socialRes] = await Promise.all([
-        fetchPublishDraft(clip.session_folder, clip.clip_index, platform),
-        fetchCampaigns().catch(() => ({ campaigns: [] as Campaign[], total: 0 })),
-        fetchBgmTracks().catch((err: unknown) => {
-          setBgmError(err instanceof Error ? err.message : 'Gagal memuat BGM lokal.');
-          return { tracks: [] as BgmTrack[], total: 0 };
-        }),
-        fetchSocialAccounts().catch(() => ({ accounts: [] as SocialAccount[], total: 0 })),
-      ]);
-
-      setCampaigns(campRes.campaigns);
-      setBgmTracks(bgmRes.tracks);
-      const ttList = socialRes.accounts.filter((a) => a.platform === 'tiktok');
-      const ytList = socialRes.accounts.filter((a) => a.platform === 'youtube');
-      setTiktokAccounts(ttList);
-      setYoutubeAccounts(ytList);
-
-      const d = draftRes.draft;
-      const resolvedCampId = d.campaign_id || draftRes.campaign?.id || activeCampaignId;
-      setSelectedCampaignId(resolvedCampId);
-      setCaption(d.caption || '');
-      setHashtags(Array.isArray(d.hashtags) ? d.hashtags : []);
-      setSelectedBgm(d.bgm_filename || '');
-      setAppliedBgm(d.bgm_filename || null);
-      setBgmVolume(typeof d.bgm_volume === 'number' && Number.isFinite(d.bgm_volume) ? d.bgm_volume : 0.15);
-      setLastRemotePublishId(d.remote_publish_id || null);
-
-      const activePlatformAccs = platform === 'youtube' ? ytList : ttList;
-      const defaultAcc = activePlatformAccs.find((a) => a.is_default) || activePlatformAccs[0];
-      const matchedSavedAcc = d.account_id && activePlatformAccs.some((a) => a.id === d.account_id) ? d.account_id : '';
-      setSelectedAccountId(matchedSavedAcc || defaultAcc?.id || '');
-
-      if (d.audit_result && typeof d.audit_result.readiness === 'string' && Array.isArray(d.audit_result.checks)) {
-        setAudit(d.audit_result as ClipAuditResult);
-      } else {
-        setAudit(null);
-      }
-    } catch (err) {
-      setDraftError(err instanceof Error ? err.message : 'Gagal memuat data publish klip.');
-    } finally {
-      setLoadingDraft(false);
-      setLoadingBgm(false);
-    }
-  }, [clip.session_folder, clip.clip_index, platform, activeCampaignId]);
+  const loadInitialData = useCallback(() => {
+    setReloadToken((n) => n + 1);
+  }, []);
 
   useEffect(() => {
-    void loadInitialData();
-  }, [loadInitialData]);
+    let active = true;
+    Promise.all([
+      fetchPublishDraft(clip.session_folder, clip.clip_index, platform),
+      fetchCampaigns().catch(() => ({ campaigns: [] as Campaign[], total: 0 })),
+      fetchBgmTracks().catch((err: unknown) => {
+        if (active) setBgmError(err instanceof Error ? err.message : 'Gagal memuat BGM lokal.');
+        return { tracks: [] as BgmTrack[], total: 0 };
+      }),
+      fetchSocialAccounts().catch(() => ({ accounts: [] as SocialAccount[], total: 0 })),
+    ])
+      .then(([draftRes, campRes, bgmRes, socialRes]) => {
+        if (!active) return;
+        setCampaigns(campRes.campaigns);
+        setBgmTracks(bgmRes.tracks);
+        const ttList = socialRes.accounts.filter((a) => a.platform === 'tiktok');
+        const ytList = socialRes.accounts.filter((a) => a.platform === 'youtube');
+        setTiktokAccounts(ttList);
+        setYoutubeAccounts(ytList);
+
+        const d = draftRes.draft;
+        const resolvedCampId = d.campaign_id || draftRes.campaign?.id || activeCampaignId;
+        setSelectedCampaignId(resolvedCampId);
+        setCaption(d.caption || '');
+        setHashtags(Array.isArray(d.hashtags) ? d.hashtags : []);
+        setSelectedBgm(d.bgm_filename || '');
+        setAppliedBgm(d.bgm_filename || null);
+        setBgmVolume(typeof d.bgm_volume === 'number' && Number.isFinite(d.bgm_volume) ? d.bgm_volume : 0.15);
+        setLastRemotePublishId(d.remote_publish_id || null);
+
+        const activePlatformAccs = platform === 'youtube' ? ytList : ttList;
+        const defaultAcc = activePlatformAccs.find((a) => a.is_default) || activePlatformAccs[0];
+        const matchedSavedAcc = d.account_id && activePlatformAccs.some((a) => a.id === d.account_id) ? d.account_id : '';
+        setSelectedAccountId(matchedSavedAcc || defaultAcc?.id || '');
+
+        if (d.audit_result && typeof d.audit_result.readiness === 'string' && Array.isArray(d.audit_result.checks)) {
+          setAudit(d.audit_result as ClipAuditResult);
+        } else {
+          setAudit(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) setDraftError(err instanceof Error ? err.message : 'Gagal memuat data publish klip.');
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingDraft(false);
+          setLoadingBgm(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [clip.session_folder, clip.clip_index, platform, activeCampaignId, reloadToken]);
 
   const requiredHashtags = useMemo<string[]>(() => {
     return activeCampaignObj?.required_hashtags || [];

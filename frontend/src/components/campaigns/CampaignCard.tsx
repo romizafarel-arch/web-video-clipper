@@ -26,13 +26,13 @@ import type { Campaign, CampaignStatus } from '../../types';
 import { buildDiscordLinks, formatIdr, formatPlatformLabel } from '../../lib/api';
 import { Button } from '../ui/button';
 import {
-  ScoreRing,
   computeEarningsPreview,
   getDeadlineInfo,
   isCampaignReady,
   platformAvatar,
   tierMeta,
 } from './campaignUtils';
+import { ScoreRing } from './ScoreRing';
 
 interface CampaignCardProps {
   campaign: Campaign;

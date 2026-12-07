@@ -11,13 +11,16 @@ import {
   useVideoConfig,
 } from 'remotion';
 import {
-  BOUNCE_SPRING,
   ExplainerSceneRenderer,
-  resolveToneColor,
   StatusPillBadge,
   ThemedBackdrop,
 } from './components/HybridExplainerScenes';
-import { getHybridTheme, type HybridThemePalette } from './themes';
+import {
+  BOUNCE_SPRING,
+  getHybridTheme,
+  resolveToneColor,
+  type HybridThemePalette,
+} from './themes';
 import type {
   BehindHeadTitleCue,
   HybridMotionSpec,
