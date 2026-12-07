@@ -295,7 +295,6 @@ const MetaphorStageView: React.FC<{
           }),
         }}
       >
-        {/* TOP HEADER */}
         <div
           style={{
             display: 'flex',
@@ -345,7 +344,6 @@ const MetaphorStageView: React.FC<{
           </div>
         </div>
 
-        {/* CENTERPIECE 2.5D VECTOR ILLUSTRATION */}
         <div
           style={{
             position: 'relative',
@@ -372,7 +370,7 @@ const MetaphorStageView: React.FC<{
                 <stop offset="0%" stopColor={theme.tileTop} />
                 <stop offset="100%" stopColor={theme.tileBottom} />
               </linearGradient>
-              {/* Realistic warm medical bandage palette (never neon green!) */}
+              {/* Warm medical bandage palette avoids neon green */}
               <linearGradient id="medicalBandage" x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop offset="0%" stopColor="#F5E6D0" />
                 <stop offset="52%" stopColor="#E2C7A2" />
@@ -393,7 +391,6 @@ const MetaphorStageView: React.FC<{
               </filter>
             </defs>
 
-            {/* Base rounded dark tile */}
             <rect
               x="165"
               y="120"
@@ -416,7 +413,6 @@ const MetaphorStageView: React.FC<{
                   opacity={isActionApplied ? 0.92 : 0.8}
                 />
 
-                {/* Central wound / crack */}
                 <g>
                   <ellipse
                     cx="390"
@@ -436,7 +432,6 @@ const MetaphorStageView: React.FC<{
                   />
                 </g>
 
-                {/* Orbiting infection particles */}
                 {[0, 1.55, 3.1, 4.65].map((offset, idx) => {
                   const r = isActionApplied ? 138 : 114;
                   const cx = 390 + Math.cos(orbitAngle + offset) * r;
@@ -461,7 +456,6 @@ const MetaphorStageView: React.FC<{
                   );
                 })}
 
-                {/* Rejected Antiseptic Clean Drop + Red X Stamp */}
                 {frame >= Math.max(8, rejectFrame - 14) && dropFadeOut > 0.01 && (
                   <g
                     opacity={dropFadeOut}
@@ -519,7 +513,6 @@ const MetaphorStageView: React.FC<{
                   </g>
                 )}
 
-                {/* Warm Medical Bandage Slapping Over Wound */}
                 {frame >= Math.max(0, actionFrame - 2) && (
                   <g
                     opacity={slapOpacity}
@@ -587,7 +580,6 @@ const MetaphorStageView: React.FC<{
           </svg>
         </div>
 
-        {/* BOTTOM LIVE STATUS CARD + SYNCED CAPTION */}
         <div
           style={{
             width: '100%',
@@ -769,7 +761,6 @@ const SurfaceVsDepthView: React.FC<{
           }),
         }}
       >
-        {/* TOP HEADER + SEQUENTIAL PILL TAGS */}
         <div
           style={{
             display: 'flex',
@@ -846,7 +837,6 @@ const SurfaceVsDepthView: React.FC<{
           </div>
         </div>
 
-        {/* CENTERPIECE CROSS-SECTION ESCALATION */}
         <div
           style={{
             width: '92%',
@@ -855,7 +845,6 @@ const SurfaceVsDepthView: React.FC<{
             alignItems: 'center',
           }}
         >
-          {/* Surface node */}
           <div
             style={{
               display: 'flex',
@@ -926,7 +915,6 @@ const SurfaceVsDepthView: React.FC<{
             <polygon points="40,78 28,60 52,60" fill={theme.dangerBright} />
           </svg>
 
-          {/* Deep chamber + escalation meter */}
           <div
             style={{
               width: '100%',
@@ -1049,7 +1037,6 @@ const SurfaceVsDepthView: React.FC<{
           </div>
         </div>
 
-        {/* BOTTOM CALLOUT CARD */}
         <div
           style={{
             width: '92%',

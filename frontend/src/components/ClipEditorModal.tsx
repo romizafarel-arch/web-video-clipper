@@ -572,7 +572,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
     <div
       role="tablist"
       aria-label="Bagian edit"
-      className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#0a0a0f] p-1 sm:grid-cols-5"
+      className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#0a0a0f] p-1 sm:grid-cols-6"
     >
       {TABS.map((t) => (
         <button
@@ -583,10 +583,10 @@ export const ClipEditor: FC<ClipEditorProps> = ({
           aria-selected={activeTab === t.id}
           aria-controls={`clip-panel-${t.id}`}
           onClick={() => setActiveTab(t.id)}
-          className={`min-h-[44px] cursor-pointer rounded-lg px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+          className={`min-h-[44px] rounded-lg px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             activeTab === t.id
-              ? 'bg-violet-500 font-bold text-white'
-              : 'font-semibold text-slate-400 hover:bg-white/5 hover:text-white'
+              ? 'bg-violet-600 font-bold text-white hover:bg-violet-700'
+              : 'font-semibold text-slate-300 hover:bg-white/5 hover:text-white'
           }`}
         >
           {t.label}
@@ -1053,11 +1053,11 @@ export const ClipEditor: FC<ClipEditorProps> = ({
           <span className="truncate">{renderError}</span>
         </div>
       )}
-      <div className="flex items-center gap-2.5">
-        <div className="min-w-0 flex-1 text-xs text-slate-400">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1 text-xs text-slate-300">
           {isRendering ? (
             <span className="flex items-center gap-2 font-medium text-violet-300">
-              <RefreshCw className="h-4 w-4 animate-spin" />
+              <RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
               Memotong video dan membakar subtitle...
             </span>
           ) : changeCount > 0 ? (
@@ -1069,20 +1069,31 @@ export const ClipEditor: FC<ClipEditorProps> = ({
             <span>Klip akan menggantikan arsip lama.</span>
           )}
         </div>
-        {onClose && (
-          <button type="button" onClick={onClose} disabled={isRendering} className={SECONDARY_BTN}>
-            Batal
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isRendering}
+              className={`${SECONDARY_BTN} flex-1 sm:flex-none`}
+            >
+              Batal
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleSaveAndRender}
+            disabled={isRendering || !isValidTiming}
+            className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 text-xs font-bold text-white shadow-lg shadow-violet-600/25 transition-colors hover:bg-violet-700 active:bg-violet-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:opacity-50 sm:flex-none"
+          >
+            {isRendering ? (
+              <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" />
+            ) : (
+              <Save aria-hidden="true" className="h-4 w-4" />
+            )}
+            <span>{isRendering ? 'Merender...' : 'Simpan & render ulang'}</span>
           </button>
-        )}
-        <button
-          type="button"
-          onClick={handleSaveAndRender}
-          disabled={isRendering || !isValidTiming}
-          className="flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-violet-500 px-5 text-xs font-bold text-white shadow-lg shadow-violet-600/25 transition-all hover:bg-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {isRendering ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          <span>{isRendering ? 'Merender...' : 'Simpan & render ulang'}</span>
-        </button>
+        </div>
       </div>
     </div>
   );
@@ -1149,7 +1160,7 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
     <Dialog open={isOpen} onOpenChange={(open) => !open && !busy && onClose()}>
       {clip && (
         <DialogContent
-          className="flex max-h-[92vh] w-full max-w-6xl flex-col gap-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0c0c14] p-0 shadow-2xl sm:max-w-6xl"
+          className="flex max-h-[92dvh] w-[calc(100vw-1rem)] max-w-6xl flex-col gap-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0c0c14] p-0 shadow-2xl sm:w-[calc(100vw-2rem)] sm:max-w-6xl"
           showCloseButton={false}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && !busy) {
@@ -1158,20 +1169,20 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
             }
           }}
         >
-          <DialogHeader className="flex flex-row items-center justify-between border-b border-white/10 bg-white/[0.02] px-6 py-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-500/30 bg-violet-600/20">
-                <Scissors className="h-5 w-5 text-violet-400" />
+          <DialogHeader className="flex flex-row items-center justify-between gap-3 border-b border-white/10 bg-white/[0.02] px-4 py-3 sm:px-6 sm:py-4">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-violet-500/30 bg-violet-600/20">
+                <Scissors aria-hidden="true" className="h-5 w-5 text-violet-300" />
               </div>
-              <div>
-                <DialogTitle className="flex items-center gap-2 font-['Sora'] text-lg font-bold text-white">
+              <div className="min-w-0 flex-1">
+                <DialogTitle className="flex flex-wrap items-center gap-2 font-['Sora'] text-base font-bold text-white sm:text-lg">
                   Editor Klip #{clip.clip_index}
-                  <span className="rounded-full border border-violet-500/30 bg-violet-500/20 px-2.5 py-0.5 font-mono text-xs font-normal text-violet-300">
+                  <span className="rounded-full border border-violet-500/30 bg-violet-500/20 px-2.5 py-0.5 font-mono text-xs font-normal text-violet-200">
                     {clip.aspect_ratio || '9:16'}
                   </span>
                 </DialogTitle>
-                <p className="max-w-lg truncate text-xs text-slate-400">
-                  Atur trim, subtitle, dan framing, lalu render ulang.
+                <p className="truncate text-xs text-slate-400">
+                  Atur trim, subtitle, framing, dan motion, lalu render ulang.
                 </p>
               </div>
             </div>
@@ -1179,10 +1190,10 @@ export const ClipEditorModal: FC<ClipEditorModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={busy}
-              className="flex h-[44px] min-h-[44px] w-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:opacity-50"
+              className="flex h-[44px] min-h-[44px] w-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-zinc-500 bg-white/5 p-2.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50"
               aria-label="Tutup editor klip"
             >
-              <X className="h-4 w-4" />
+              <X aria-hidden="true" className="h-4 w-4" />
             </button>
           </DialogHeader>
           <ClipEditor

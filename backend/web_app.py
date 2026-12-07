@@ -4292,9 +4292,7 @@ def public_share_download(token: str):
     )
 
 
-# =============================================================================
-# Hybrid Motion Studio API (Plan + Selective Hook Matting + Remotion Render)
-# =============================================================================
+# Hybrid Motion Studio API (plan, hook matting, Remotion render, promote/revert)
 
 _MOTION_RENDER_LOCK = threading.Lock()
 _MOTION_RENDER_JOBS: Dict[str, Dict[str, Any]] = {}

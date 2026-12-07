@@ -20,9 +20,7 @@ export function resolveCanvasSize(
   return { width: even(base.width), height: even(base.height) };
 }
 
-// ============================================================================
-// Hybrid Motion Engine v2 (Context-Driven Talking Head + Full-Screen Explainers)
-// ============================================================================
+// Hybrid Motion Engine v2 types
 
 export type ToneVariant = 'accent' | 'danger' | 'positive' | 'warning' | 'neutral';
 

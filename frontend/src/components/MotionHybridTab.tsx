@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
 import {
   AlertCircle,
   CheckCircle2,
+  Clapperboard,
   Download,
   Eye,
   EyeOff,
   Film,
   Loader2,
   RotateCcw,
-  Sparkles,
+  SlidersHorizontal,
   Square,
   Upload,
-  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { EditableClip } from '../types';
@@ -52,9 +52,31 @@ const ARCHETYPE_LABELS: Record<string, string> = {
   pill_stack: 'Poin Kunci',
 };
 
-const LABEL_CLS = 'font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-slate-400';
+const LABEL_CLS = 'text-xs font-semibold text-slate-300';
+const FIELD_LABEL_CLS = 'mb-1 block text-[11px] font-medium text-slate-400';
 const INPUT_CLS =
-  'w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0a0a0f] border border-white/10 text-white text-xs font-medium focus:border-violet-500 focus:outline-none';
+  'w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#0a0a0f] border border-zinc-500 text-white text-xs font-medium placeholder:text-slate-400 focus-visible:border-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400';
+
+function Field({
+  id,
+  label,
+  className,
+  children,
+}: {
+  id: string;
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={className}>
+      <label htmlFor={id} className={FIELD_LABEL_CLS}>
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
 
 function formatRange(startMs: number, endMs: number): string {
   return `${(startMs / 1000).toFixed(1)}s – ${(endMs / 1000).toFixed(1)}s`;
@@ -233,7 +255,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         if (!alive) return;
         setSpec(state.spec);
         setShowMotionCaptions(
-          state.spec ? !state.spec.hideTalkingCaptions : !hasBurnedSubtitles
+          state.spec?.hideTalkingCaptions !== undefined
+            ? !state.spec.hideTalkingCaptions
+            : !hasBurnedSubtitles
         );
         setRenderedOutput(state.rendered_output);
         setIsPromoted(state.is_promoted);
@@ -258,7 +282,6 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
     };
   }, [clip.session_folder, clip.clip_index, hasBurnedSubtitles, startPollingJob, stopPolling]);
 
-  // Build effective spec passed to both <Player> and backend renderer
   const effectiveSpec = useMemo<HybridMotionSpec | null>(() => {
     if (!spec) return null;
     const filteredScenes = spec.scenes.filter(
@@ -292,6 +315,11 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         use_ai: useAi,
       });
       setSpec(res.spec);
+      setShowMotionCaptions(
+        res.spec.hideTalkingCaptions !== undefined
+          ? !res.spec.hideTalkingCaptions
+          : !hasBurnedSubtitles
+      );
       setDisabledIds({});
       setPlanMeta({
         plan_source: res.plan_source,
@@ -462,17 +490,16 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
 
   return (
     <div className="space-y-5">
-      {/* Intro + Generate Controls */}
       <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h3 className="font-headline text-sm font-bold text-white">Motion Graphic Hybrid</h3>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Gabung video asli + teks belakang kepala + explainer full-screen sesuai konteks topik.
+            <p className="mt-0.5 text-xs text-slate-300">
+              Gabung video asli, teks belakang kepala, dan explainer full-screen sesuai konteks topik.
             </p>
           </div>
           {planMeta && (
-            <span className="rounded-lg border border-white/10 bg-black/40 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-slate-300">
+            <span className="rounded-lg border border-zinc-500 bg-black/40 px-2.5 py-1 font-mono text-[11px] text-slate-200">
               {planMeta.plan_source === 'ai_director' ? 'AI Director' : 'Mode Cepat'} · {planMeta.footage_tone.tone}
             </span>
           )}
@@ -483,9 +510,13 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
             type="button"
             disabled={isLoadingState || isPlanning || isRendering}
             onClick={() => handlePlan(true)}
-            className="flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 text-xs font-bold text-white transition-colors hover:bg-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 text-xs font-bold text-white transition-colors hover:bg-violet-700 active:bg-violet-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:opacity-50"
           >
-            {isPlanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {isPlanning ? (
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+            ) : (
+              <Clapperboard aria-hidden="true" className="h-4 w-4" />
+            )}
             <span>{spec ? 'Susun Ulang via AI' : 'Buat Rencana Motion AI'}</span>
           </button>
 
@@ -493,40 +524,50 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
             type="button"
             disabled={isLoadingState || isPlanning || isRendering}
             onClick={() => handlePlan(false)}
-            className="flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-500 bg-white/5 px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50"
           >
-            <Zap className="h-4 w-4 text-amber-400" />
+            <SlidersHorizontal aria-hidden="true" className="h-4 w-4 text-slate-200" />
             <span>Template Instan (Tanpa LLM)</span>
           </button>
         </div>
 
         {isLoadingState && (
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-violet-300" />
             <span>Memuat rencana motion tersimpan...</span>
           </div>
         )}
 
         {planError && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+          >
+            <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-rose-300" />
             <span>{planError}</span>
           </div>
         )}
       </div>
 
-      {/* Live Preview + Theme + Scene Controls */}
+      {!effectiveSpec && !isLoadingState && !planError && (
+        <div className="rounded-2xl border border-dashed border-zinc-600 bg-[#0a0a0f] p-5 text-center">
+          <p className="text-xs font-semibold text-slate-200">Belum ada rencana motion untuk klip ini.</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Pilih Buat Rencana Motion AI atau Template Instan untuk membuka preview 30fps, editor teks per scene, dan ekspor MP4.
+          </p>
+        </div>
+      )}
+
       {effectiveSpec && spec && (
         <>
-          {/* Live Remotion Player Preview */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className={LABEL_CLS}>Live Preview Interaktif (30fps)</span>
-              <span className="font-mono text-[11px] text-slate-400">
+              <span className="font-mono text-[11px] text-slate-300">
                 {effectiveSpec.scenes.length} scene aktif
               </span>
             </div>
-            <div className="mx-auto w-full max-w-[300px] overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
+            <div className="mx-auto w-full max-w-[300px] overflow-hidden rounded-2xl border border-zinc-500 bg-black">
               <Player
                 ref={playerRef}
                 component={HybridMotionComposition}
@@ -544,13 +585,12 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
               />
             </div>
             {!spec.foregroundMaskVideoSrc && (
-              <p className="text-center text-[11px] text-slate-400">
-                Masking rambut hook otomatis diproses saat klik Render (butuh ~15–20 detik).
+              <p className="text-center text-xs text-slate-400">
+                Masking kepala hook diproses otomatis saat Render (sekitar 15-20 detik).
               </p>
             )}
           </div>
 
-          {/* 5 Semantic Context Themes */}
           <div className="space-y-2">
             <span className={LABEL_CLS}>Tema Warna (Sesuai Konteks Konten)</span>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -560,16 +600,17 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                   <button
                     key={t.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => handleThemeChange(t.id)}
-                    className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                    className={`flex min-h-[44px] items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
                       active
-                        ? 'border-violet-400 bg-violet-500/15 text-white'
-                        : 'border-white/10 bg-[#0a0a0f] text-slate-300 hover:border-white/20 hover:text-white'
+                        ? 'border-violet-400 bg-violet-600/25 text-white'
+                        : 'border-zinc-500 bg-[#0a0a0f] text-slate-200 hover:border-zinc-300 hover:text-white active:bg-white/10'
                     }`}
                   >
                     <span
                       aria-hidden="true"
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-white/20"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-white/25"
                       style={{ background: `linear-gradient(135deg, ${t.bgCenter}, ${t.bgEdge})` }}
                     >
                       <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.accent }} />
@@ -581,10 +622,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
             </div>
           </div>
 
-          {/* Scene List & Quick Inline Edits */}
           <div className="space-y-2.5">
             <span className={LABEL_CLS}>Daftar Scene ({spec.scenes.length})</span>
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {spec.scenes.map((sc, idx) => {
                 const isExplainer = sc.kind === 'explainer';
                 const isDisabled = isExplainer && Boolean(disabledIds[sc.id]);
@@ -593,15 +633,15 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                 return (
                   <div
                     key={sc.id}
-                    className={`space-y-2.5 rounded-xl border p-3 transition-opacity ${
+                    className={`space-y-3 rounded-xl border p-3.5 transition-opacity ${
                       isDisabled
-                        ? 'border-white/5 bg-white/[0.01] opacity-55'
-                        : 'border-white/10 bg-[#0c0c13]'
+                        ? 'border-zinc-700 bg-white/[0.01] opacity-60'
+                        : 'border-zinc-600 bg-[#0c0c13]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                        <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200">
                           #{idx + 1}
                         </span>
                         <span className="truncate text-xs font-bold text-white">
@@ -617,281 +657,330 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                           type="button"
                           onClick={() => handleSeekToScene(sc)}
                           title="Lompat preview ke scene ini"
-                          className="cursor-pointer rounded-md border border-white/10 bg-white/5 px-2 py-1 font-mono text-[11px] text-slate-300 transition-colors hover:border-violet-400/50 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                          aria-label={`Lompat preview ke scene ${idx + 1} (${formatRange(sc.startMs, sc.endMs)})`}
+                          className="inline-flex min-h-[44px] items-center rounded-lg border border-zinc-500 bg-white/5 px-3 py-2 font-mono text-[11px] text-slate-200 transition-colors hover:border-violet-400 hover:text-white active:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                         >
                           {formatRange(sc.startMs, sc.endMs)}
                         </button>
                         {isExplainer && (
                           <button
                             type="button"
+                            aria-pressed={!isDisabled}
                             onClick={() =>
                               setDisabledIds((prev) => ({ ...prev, [sc.id]: !prev[sc.id] }))
                             }
                             aria-label={isDisabled ? 'Aktifkan scene explainer' : 'Matikan scene explainer'}
-                            className="flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white"
+                            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-zinc-500 bg-white/5 text-slate-200 transition-colors hover:bg-white/10 hover:text-white active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                           >
-                            {isDisabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            {isDisabled ? (
+                              <EyeOff aria-hidden="true" className="h-4 w-4" />
+                            ) : (
+                              <Eye aria-hidden="true" className="h-4 w-4" />
+                            )}
                           </button>
                         )}
                       </div>
                     </div>
 
                     {!isExplainer && sc.behindHeadTitle && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          value={sc.behindHeadTitle.eyebrow || ''}
-                          onChange={(e) => handleHookTitleEdit(sc.id, 'eyebrow', e.target.value)}
-                          placeholder="Eyebrow (mis. ANALOGI)"
-                          className={INPUT_CLS}
-                          aria-label="Teks kecil hook"
-                        />
-                        <input
-                          type="text"
-                          value={sc.behindHeadTitle.title}
-                          onChange={(e) => handleHookTitleEdit(sc.id, 'title', e.target.value)}
-                          placeholder="Judul besar (1 kata)"
-                          className={INPUT_CLS}
-                          aria-label="Judul besar belakang kepala"
-                        />
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <Field id={`${sc.id}-hook-eyebrow`} label="Teks kecil hook">
+                          <input
+                            id={`${sc.id}-hook-eyebrow`}
+                            type="text"
+                            value={sc.behindHeadTitle.eyebrow || ''}
+                            onChange={(e) => handleHookTitleEdit(sc.id, 'eyebrow', e.target.value)}
+                            placeholder="Mis. ANALOGI"
+                            className={INPUT_CLS}
+                          />
+                        </Field>
+                        <Field id={`${sc.id}-hook-title`} label="Judul besar belakang kepala">
+                          <input
+                            id={`${sc.id}-hook-title`}
+                            type="text"
+                            value={sc.behindHeadTitle.title}
+                            onChange={(e) => handleHookTitleEdit(sc.id, 'title', e.target.value)}
+                            placeholder="1 kata utama"
+                            className={INPUT_CLS}
+                          />
+                        </Field>
                       </div>
                     )}
 
                     {isExplainer && !isDisabled && headline && (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={headline.primary}
-                            onChange={(e) => handleExplainerEdit(sc.id, 'primary', e.target.value)}
-                            placeholder="Judul utama"
-                            className={INPUT_CLS}
-                            aria-label="Judul scene explainer"
-                          />
-                          <input
-                            type="text"
-                            value={headline.secondary}
-                            onChange={(e) => handleExplainerEdit(sc.id, 'secondary', e.target.value)}
-                            placeholder="Kata highlight"
-                            className={INPUT_CLS}
-                            aria-label="Highlight scene explainer"
-                          />
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <Field id={`${sc.id}-headline-primary`} label="Judul utama">
+                            <input
+                              id={`${sc.id}-headline-primary`}
+                              type="text"
+                              value={headline.primary}
+                              onChange={(e) => handleExplainerEdit(sc.id, 'primary', e.target.value)}
+                              placeholder="Judul utama"
+                              className={INPUT_CLS}
+                            />
+                          </Field>
+                          <Field id={`${sc.id}-headline-secondary`} label="Kata highlight">
+                            <input
+                              id={`${sc.id}-headline-secondary`}
+                              type="text"
+                              value={headline.secondary}
+                              onChange={(e) => handleExplainerEdit(sc.id, 'secondary', e.target.value)}
+                              placeholder="Kata highlight"
+                              className={INPUT_CLS}
+                            />
+                          </Field>
                         </div>
 
                         {sc.payload.archetype === 'pill_stack' && (
-                          <div className="space-y-1.5">
+                          <div className="space-y-2">
                             {sc.payload.items.map((item, itemIdx) => (
-                              <input
+                              <Field
                                 key={`${sc.id}-pill-${itemIdx}`}
-                                type="text"
-                                value={item.label}
-                                onChange={(e) => {
-                                  const val = e.target.value.toUpperCase();
-                                  handleExplainerPayload(sc.id, (p) =>
-                                    p.archetype === 'pill_stack'
-                                      ? {
-                                          ...p,
-                                          items: p.items.map((it, i) =>
-                                            i === itemIdx ? { ...it, label: val } : it
-                                          ),
-                                        }
-                                      : p
-                                  );
-                                }}
-                                placeholder={`Poin #${itemIdx + 1}`}
-                                className={INPUT_CLS}
-                                aria-label={`Poin ${itemIdx + 1} explainer`}
-                              />
+                                id={`${sc.id}-pill-${itemIdx}`}
+                                label={`Poin ${itemIdx + 1}`}
+                              >
+                                <input
+                                  id={`${sc.id}-pill-${itemIdx}`}
+                                  type="text"
+                                  value={item.label}
+                                  onChange={(e) => {
+                                    const val = e.target.value.toUpperCase();
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'pill_stack'
+                                        ? {
+                                            ...p,
+                                            items: p.items.map((it, i) =>
+                                              i === itemIdx ? { ...it, label: val } : it
+                                            ),
+                                          }
+                                        : p
+                                    );
+                                  }}
+                                  placeholder={`Poin #${itemIdx + 1}`}
+                                  className={INPUT_CLS}
+                                />
+                              </Field>
                             ))}
                           </div>
                         )}
 
                         {sc.payload.archetype === 'metric_counter' && (
-                          <div className="space-y-1.5">
-                            <div className="grid grid-cols-4 gap-2">
-                              <input
-                                type="text"
-                                value={sc.payload.prefix || ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  handleExplainerPayload(sc.id, (p) =>
-                                    p.archetype === 'metric_counter' ? { ...p, prefix: val } : p
-                                  );
-                                }}
-                                placeholder="Prefix"
-                                className={INPUT_CLS}
-                                aria-label="Prefix angka counter"
-                              />
-                              <input
-                                type="number"
-                                value={sc.payload.valueFrom}
-                                onChange={(e) => {
-                                  const num = Number(e.target.value);
-                                  if (!Number.isFinite(num)) return;
-                                  handleExplainerPayload(sc.id, (p) =>
-                                    p.archetype === 'metric_counter' ? { ...p, valueFrom: num } : p
-                                  );
-                                }}
-                                placeholder="Dari"
-                                className={INPUT_CLS}
-                                aria-label="Nilai awal counter"
-                              />
-                              <input
-                                type="number"
-                                value={sc.payload.valueTo}
-                                onChange={(e) => {
-                                  const num = Number(e.target.value);
-                                  if (!Number.isFinite(num)) return;
-                                  handleExplainerPayload(sc.id, (p) =>
-                                    p.archetype === 'metric_counter' ? { ...p, valueTo: num } : p
-                                  );
-                                }}
-                                placeholder="Ke"
-                                className={INPUT_CLS}
-                                aria-label="Nilai akhir counter"
-                              />
-                              <input
-                                type="text"
-                                value={sc.payload.suffix || ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  handleExplainerPayload(sc.id, (p) =>
-                                    p.archetype === 'metric_counter' ? { ...p, suffix: val } : p
-                                  );
-                                }}
-                                placeholder="Suffix"
-                                className={INPUT_CLS}
-                                aria-label="Suffix angka counter"
-                              />
+                          <div className="space-y-2.5">
+                            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                              <Field id={`${sc.id}-counter-prefix`} label="Prefix">
+                                <input
+                                  id={`${sc.id}-counter-prefix`}
+                                  type="text"
+                                  value={sc.payload.prefix || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'metric_counter' ? { ...p, prefix: val } : p
+                                    );
+                                  }}
+                                  placeholder="Rp"
+                                  className={INPUT_CLS}
+                                />
+                              </Field>
+                              <Field id={`${sc.id}-counter-from`} label="Nilai awal">
+                                <input
+                                  id={`${sc.id}-counter-from`}
+                                  type="number"
+                                  value={sc.payload.valueFrom}
+                                  onChange={(e) => {
+                                    const num = Number(e.target.value);
+                                    if (!Number.isFinite(num)) return;
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'metric_counter' ? { ...p, valueFrom: num } : p
+                                    );
+                                  }}
+                                  className={INPUT_CLS}
+                                />
+                              </Field>
+                              <Field id={`${sc.id}-counter-to`} label="Nilai akhir">
+                                <input
+                                  id={`${sc.id}-counter-to`}
+                                  type="number"
+                                  value={sc.payload.valueTo}
+                                  onChange={(e) => {
+                                    const num = Number(e.target.value);
+                                    if (!Number.isFinite(num)) return;
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'metric_counter' ? { ...p, valueTo: num } : p
+                                    );
+                                  }}
+                                  className={INPUT_CLS}
+                                />
+                              </Field>
+                              <Field id={`${sc.id}-counter-suffix`} label="Suffix">
+                                <input
+                                  id={`${sc.id}-counter-suffix`}
+                                  type="text"
+                                  value={sc.payload.suffix || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    handleExplainerPayload(sc.id, (p) =>
+                                      p.archetype === 'metric_counter' ? { ...p, suffix: val } : p
+                                    );
+                                  }}
+                                  placeholder="%"
+                                  className={INPUT_CLS}
+                                />
+                              </Field>
                             </div>
-                            <input
-                              type="text"
-                              value={sc.payload.bottomCaption}
-                              onChange={(e) => {
-                                const val = e.target.value.toUpperCase();
-                                handleExplainerPayload(sc.id, (p) =>
-                                  p.archetype === 'metric_counter' ? { ...p, bottomCaption: val } : p
-                                );
-                              }}
-                              placeholder="Caption bawah counter"
-                              className={INPUT_CLS}
-                              aria-label="Caption bawah counter"
-                            />
+                            <Field id={`${sc.id}-counter-caption`} label="Caption bawah counter">
+                              <input
+                                id={`${sc.id}-counter-caption`}
+                                type="text"
+                                value={sc.payload.bottomCaption}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metric_counter' ? { ...p, bottomCaption: val } : p
+                                  );
+                                }}
+                                placeholder="Caption bawah counter"
+                                className={INPUT_CLS}
+                              />
+                            </Field>
                           </div>
                         )}
 
                         {sc.payload.archetype === 'process_cycle' && (
-                          <div className="space-y-1.5">
+                          <div className="space-y-2">
                             {sc.payload.steps.map((step, stepIdx) => (
-                              <div key={`${sc.id}-step-${stepIdx}`} className="grid grid-cols-3 gap-2">
-                                <input
-                                  type="text"
-                                  value={step.badge}
-                                  onChange={(e) => {
-                                    const val = e.target.value.toUpperCase();
-                                    handleExplainerPayload(sc.id, (p) =>
-                                      p.archetype === 'process_cycle'
-                                        ? {
-                                            ...p,
-                                            steps: p.steps.map((st, i) =>
-                                              i === stepIdx ? { ...st, badge: val } : st
-                                            ),
-                                          }
-                                        : p
-                                    );
-                                  }}
-                                  placeholder={`Badge #${stepIdx + 1}`}
-                                  className={INPUT_CLS}
-                                  aria-label={`Badge langkah ${stepIdx + 1}`}
-                                />
-                                <input
-                                  type="text"
-                                  value={step.label}
-                                  onChange={(e) => {
-                                    const val = e.target.value.toUpperCase();
-                                    handleExplainerPayload(sc.id, (p) =>
-                                      p.archetype === 'process_cycle'
-                                        ? {
-                                            ...p,
-                                            steps: p.steps.map((st, i) =>
-                                              i === stepIdx ? { ...st, label: val } : st
-                                            ),
-                                          }
-                                        : p
-                                    );
-                                  }}
-                                  placeholder={`Langkah #${stepIdx + 1}`}
-                                  className={`${INPUT_CLS} col-span-2`}
-                                  aria-label={`Label langkah ${stepIdx + 1}`}
-                                />
+                              <div
+                                key={`${sc.id}-step-${stepIdx}`}
+                                className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                              >
+                                <Field
+                                  id={`${sc.id}-step-badge-${stepIdx}`}
+                                  label={`Badge langkah ${stepIdx + 1}`}
+                                >
+                                  <input
+                                    id={`${sc.id}-step-badge-${stepIdx}`}
+                                    type="text"
+                                    value={step.badge}
+                                    onChange={(e) => {
+                                      const val = e.target.value.toUpperCase();
+                                      handleExplainerPayload(sc.id, (p) =>
+                                        p.archetype === 'process_cycle'
+                                          ? {
+                                              ...p,
+                                              steps: p.steps.map((st, i) =>
+                                                i === stepIdx ? { ...st, badge: val } : st
+                                              ),
+                                            }
+                                          : p
+                                      );
+                                    }}
+                                    placeholder={`0${stepIdx + 1}`}
+                                    className={INPUT_CLS}
+                                  />
+                                </Field>
+                                <Field
+                                  id={`${sc.id}-step-label-${stepIdx}`}
+                                  label={`Label langkah ${stepIdx + 1}`}
+                                  className="sm:col-span-2"
+                                >
+                                  <input
+                                    id={`${sc.id}-step-label-${stepIdx}`}
+                                    type="text"
+                                    value={step.label}
+                                    onChange={(e) => {
+                                      const val = e.target.value.toUpperCase();
+                                      handleExplainerPayload(sc.id, (p) =>
+                                        p.archetype === 'process_cycle'
+                                          ? {
+                                              ...p,
+                                              steps: p.steps.map((st, i) =>
+                                                i === stepIdx ? { ...st, label: val } : st
+                                              ),
+                                            }
+                                          : p
+                                      );
+                                    }}
+                                    placeholder={`Langkah #${stepIdx + 1}`}
+                                    className={INPUT_CLS}
+                                  />
+                                </Field>
                               </div>
                             ))}
                           </div>
                         )}
 
                         {sc.payload.archetype === 'surface_vs_depth' && (
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={sc.payload.surfaceTitle}
-                              onChange={(e) => {
-                                const val = e.target.value.toUpperCase();
-                                handleExplainerPayload(sc.id, (p) =>
-                                  p.archetype === 'surface_vs_depth' ? { ...p, surfaceTitle: val } : p
-                                );
-                              }}
-                              placeholder="Teks luar (surface)"
-                              className={INPUT_CLS}
-                              aria-label="Teks permukaan"
-                            />
-                            <input
-                              type="text"
-                              value={sc.payload.depthLabel}
-                              onChange={(e) => {
-                                const val = e.target.value.toUpperCase();
-                                handleExplainerPayload(sc.id, (p) =>
-                                  p.archetype === 'surface_vs_depth' ? { ...p, depthLabel: val } : p
-                                );
-                              }}
-                              placeholder="Label dalam (depth)"
-                              className={INPUT_CLS}
-                              aria-label="Label kedalaman"
-                            />
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <Field id={`${sc.id}-surface-title`} label="Teks permukaan (luar)">
+                              <input
+                                id={`${sc.id}-surface-title`}
+                                type="text"
+                                value={sc.payload.surfaceTitle}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'surface_vs_depth' ? { ...p, surfaceTitle: val } : p
+                                  );
+                                }}
+                                placeholder="Teks luar"
+                                className={INPUT_CLS}
+                              />
+                            </Field>
+                            <Field id={`${sc.id}-depth-label`} label="Label kedalaman (dalam)">
+                              <input
+                                id={`${sc.id}-depth-label`}
+                                type="text"
+                                value={sc.payload.depthLabel}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'surface_vs_depth' ? { ...p, depthLabel: val } : p
+                                  );
+                                }}
+                                placeholder="Label dalam"
+                                className={INPUT_CLS}
+                              />
+                            </Field>
                           </div>
                         )}
 
                         {sc.payload.archetype === 'metaphor_stage' && (
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={sc.payload.statusCard.beforeText}
-                              onChange={(e) => {
-                                const val = e.target.value.toUpperCase();
-                                handleExplainerPayload(sc.id, (p) =>
-                                  p.archetype === 'metaphor_stage'
-                                    ? { ...p, statusCard: { ...p.statusCard, beforeText: val } }
-                                    : p
-                                );
-                              }}
-                              placeholder="Status sebelum"
-                              className={INPUT_CLS}
-                              aria-label="Status sebelum analogi"
-                            />
-                            <input
-                              type="text"
-                              value={sc.payload.statusCard.afterText}
-                              onChange={(e) => {
-                                const val = e.target.value.toUpperCase();
-                                handleExplainerPayload(sc.id, (p) =>
-                                  p.archetype === 'metaphor_stage'
-                                    ? { ...p, statusCard: { ...p.statusCard, afterText: val } }
-                                    : p
-                                );
-                              }}
-                              placeholder="Status sesudah"
-                              className={INPUT_CLS}
-                              aria-label="Status sesudah analogi"
-                            />
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <Field id={`${sc.id}-metaphor-before`} label="Status sebelum">
+                              <input
+                                id={`${sc.id}-metaphor-before`}
+                                type="text"
+                                value={sc.payload.statusCard.beforeText}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metaphor_stage'
+                                      ? { ...p, statusCard: { ...p.statusCard, beforeText: val } }
+                                      : p
+                                  );
+                                }}
+                                placeholder="Status sebelum"
+                                className={INPUT_CLS}
+                              />
+                            </Field>
+                            <Field id={`${sc.id}-metaphor-after`} label="Status sesudah">
+                              <input
+                                id={`${sc.id}-metaphor-after`}
+                                type="text"
+                                value={sc.payload.statusCard.afterText}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  handleExplainerPayload(sc.id, (p) =>
+                                    p.archetype === 'metaphor_stage'
+                                      ? { ...p, statusCard: { ...p.statusCard, afterText: val } }
+                                      : p
+                                  );
+                                }}
+                                placeholder="Status sesudah"
+                                className={INPUT_CLS}
+                              />
+                            </Field>
                           </div>
                         )}
                       </div>
@@ -902,21 +991,25 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
             </div>
           </div>
 
-          {/* Export Motion MP4 Controls */}
           <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={LABEL_CLS}>Export Motion MP4</span>
-              <div className="inline-flex rounded-xl border border-white/10 bg-[#0a0a0f] p-0.5">
+              <div
+                role="group"
+                aria-label="Kualitas render Motion MP4"
+                className="inline-flex gap-1 rounded-xl border border-zinc-500 bg-[#0a0a0f] p-1"
+              >
                 {(['fast', 'final'] as const).map((q) => (
                   <button
                     key={q}
                     type="button"
+                    aria-pressed={quality === q}
                     disabled={isRendering}
                     onClick={() => setQuality(q)}
-                    className={`min-h-[34px] cursor-pointer rounded-lg px-3 text-[11px] font-bold transition-colors ${
+                    className={`min-h-[44px] rounded-lg px-3.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:opacity-50 ${
                       quality === q
-                        ? 'bg-violet-500 text-white'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-violet-600 text-white hover:bg-violet-700'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     {q === 'fast' ? 'Fast 720p' : 'Final 1080p'}
@@ -925,24 +1018,24 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-300">
+            <label className="flex min-h-[44px] items-center gap-3 text-xs text-slate-200">
               <input
                 type="checkbox"
                 checked={prepareHookMask}
                 disabled={isRendering}
                 onChange={(e) => setPrepareHookMask(e.target.checked)}
-                className="h-4 w-4 rounded border-white/20 bg-[#0a0a0f] accent-violet-500"
+                className="h-4 w-4 shrink-0 rounded border-zinc-500 bg-[#0a0a0f] accent-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
               />
-              <span>Aktifkan masking kepala hook (Text-Behind-Person, khusus 3–5 detik awal)</span>
+              <span>Aktifkan masking kepala hook (Text-Behind-Person, khusus 3-5 detik awal)</span>
             </label>
 
-            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-300">
+            <label className="flex min-h-[44px] items-center gap-3 text-xs text-slate-200">
               <input
                 type="checkbox"
                 checked={showMotionCaptions}
                 disabled={isRendering}
                 onChange={(e) => setShowMotionCaptions(e.target.checked)}
-                className="h-4 w-4 rounded border-white/20 bg-[#0a0a0f] accent-violet-500"
+                className="h-4 w-4 shrink-0 rounded border-zinc-500 bg-[#0a0a0f] accent-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
               />
               <span>
                 Tampilkan caption bawah Motion
@@ -957,9 +1050,13 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                 type="button"
                 disabled={isRendering || isPromoting}
                 onClick={handleStartRender}
-                className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 active:bg-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:opacity-50"
               >
-                {isRendering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Film className="h-4 w-4" />}
+                {isRendering ? (
+                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Film aria-hidden="true" className="h-4 w-4" />
+                )}
                 <span>{isRendering ? 'Sedang Merender Motion MP4...' : 'Render Motion Hybrid MP4'}</span>
               </button>
 
@@ -968,17 +1065,21 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                   type="button"
                   disabled={isCancelling}
                   onClick={handleCancelRender}
-                  className="flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/15 px-4 text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/25 active:bg-rose-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 disabled:opacity-50"
                 >
-                  {isCancelling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+                  {isCancelling ? (
+                    <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
+                  )}
                   <span>Batalkan</span>
                 </button>
               )}
             </div>
 
             {renderJob && (
-              <div className="space-y-2 rounded-xl border border-white/10 bg-[#0a0a0f] p-3">
-                <div className="flex items-center justify-between text-xs">
+              <div className="space-y-2 rounded-xl border border-zinc-600 bg-[#0a0a0f] p-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate text-slate-200">{renderJob.stage}</span>
                   <span className="font-mono font-bold text-violet-300">{renderJob.progress}%</span>
                 </div>
@@ -997,28 +1098,30 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                   />
                 </div>
                 {renderJob.error && (
-                  <p className="text-xs text-rose-300">{renderJob.error}</p>
+                  <p role="alert" className="text-xs text-rose-300">
+                    {renderJob.error}
+                  </p>
                 )}
               </div>
             )}
 
             {renderedOutput && !isRendering && (
-              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#0a0a0f] p-3">
+              <div className="space-y-2.5 rounded-xl border border-zinc-600 bg-[#0a0a0f] p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4" />
+                    <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
                     {isPromoted ? 'Aktif sebagai Klip Utama' : 'Hasil Motion MP4 Tersedia'}
                   </span>
                   {renderedOutput.size_bytes > 0 && (
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <span className="font-mono text-[11px] text-slate-300">
                       {(renderedOutput.size_bytes / (1024 * 1024)).toFixed(1)} MB
                     </span>
                   )}
                 </div>
 
                 {renderedOutput.is_stale && (
-                  <p className="text-[11px] text-amber-300">
-                    Klip dasar sudah diubah setelah render terakhir — disarankan render ulang sebelum promosi.
+                  <p className="text-xs text-amber-300">
+                    Klip dasar sudah diubah setelah render terakhir. Disarankan render ulang sebelum promosi.
                   </p>
                 )}
 
@@ -1027,18 +1130,22 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                     type="button"
                     disabled={isPromoting}
                     onClick={() => handlePromote(false)}
-                    className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-violet-500 px-3 text-xs font-bold text-white transition-colors hover:bg-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3.5 text-xs font-bold text-white transition-colors hover:bg-violet-700 active:bg-violet-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 disabled:opacity-50"
                   >
-                    {isPromoting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                    {isPromoting ? (
+                      <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+                    )}
                     <span>{isPromoted ? 'Perbarui Klip Utama' : 'Jadikan Klip Utama'}</span>
                   </button>
 
                   <a
                     href={renderedOutput.url}
                     download={renderedOutput.filename || 'motion-hybrid.mp4'}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/10 px-3 text-xs font-bold text-white no-underline hover:bg-white/20"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-500 bg-white/10 px-3.5 text-xs font-bold text-white no-underline transition-colors hover:bg-white/20 active:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download aria-hidden="true" className="h-3.5 w-3.5" />
                     Unduh MP4
                   </a>
 
@@ -1047,9 +1154,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                       type="button"
                       disabled={isPromoting}
                       onClick={() => handlePromote(true)}
-                      className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 text-xs font-semibold text-slate-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-500 bg-white/5 px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" />
+                      <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
                       <span>Klip Asli</span>
                     </button>
                   )}
