@@ -77,3 +77,15 @@ motion/v4_assets/
 motion/*.mp4
 motion/*-spec.json
 backend/assets/models/selfie_segmenter.tflite
+
+# Non-app local coursework, screenshots, and scratch exports
+Claude outputs/
+outputs/
+jobsheet-mc02/
+tmp_k03/
+K03-Reef-Clipper.md
+build_calendar.py
+u01-generate-clips.png
+u02-edit-clip.png
+u03-export-clip.png
+u03-exported-short_01.mp4
