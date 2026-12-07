@@ -48,6 +48,7 @@ from shorts_generator.campaign_engine import (
     sanitize_http_url,
 )
 from shorts_generator.campaign_sync import (
+    cancel_login_browser,
     enrich_campaign_brief,
     get_sync_status,
     open_login_browser,
@@ -57,6 +58,7 @@ from shorts_generator.social_publisher import (
     complete_tiktok_oauth,
     complete_youtube_oauth,
     create_qr_transfer,
+    get_oauth_status,
     publish_video_to_tiktok_inbox,
     publish_video_to_youtube_shorts,
     refresh_tiktok_token,
@@ -3414,6 +3416,11 @@ def api_campaign_sync_status():
     return jsonify(get_sync_status())
 
 
+@app.route("/api/campaigns/sync/cancel-login", methods=["POST"])
+def api_campaign_sync_cancel_login():
+    return jsonify(cancel_login_browser())
+
+
 @app.route("/api/campaigns/sync/login", methods=["POST"])
 def api_campaign_sync_login():
     data = request.get_json(silent=True) or {}
@@ -3980,6 +3987,11 @@ def api_sync_social_account(account_id: str):
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/social/oauth/status/<state>", methods=["GET"])
+def api_social_oauth_status(state: str):
+    return jsonify(get_oauth_status(state))
 
 
 @app.route("/api/social/youtube/auth-url", methods=["POST"])

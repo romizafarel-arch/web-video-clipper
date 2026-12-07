@@ -17,6 +17,7 @@ import type {
   CampaignSyncLoginResponse,
   CampaignSyncResult,
   CampaignSyncStatusResponse,
+  OAuthPollStatusResponse,
   SyncPlatformId,
   GeneratePayload,
   JobState,
@@ -425,6 +426,25 @@ export async function openCampaignSyncLoginBrowser(payload: {
   return data as CampaignSyncLoginResponse;
 }
 
+export async function cancelCampaignSyncLogin(): Promise<{
+  status: 'cancelling' | 'idle';
+  platform: SyncPlatformId | null;
+  message: string;
+}> {
+  const res = await fetch('/api/campaigns/sync/cancel-login', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) {
+    throw new Error(data.error || 'Gagal membatalkan sesi login browser.');
+  }
+  return data as {
+    status: 'cancelling' | 'idle';
+    platform: SyncPlatformId | null;
+    message: string;
+  };
+}
+
 export async function runCampaignSync(payload: {
   platform: SyncPlatformId;
   url?: string;
@@ -792,6 +812,15 @@ export async function startYouTubeOAuth(payload?: {
     throw new Error(data.error || 'Gagal membuat tautan otorisasi YouTube.');
   }
   return data as YouTubeAuthStartResponse;
+}
+
+export async function fetchSocialOAuthStatus(state: string): Promise<OAuthPollStatusResponse> {
+  const res = await fetch(`/api/social/oauth/status/${encodeURIComponent(state)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memeriksa status otorisasi OAuth.');
+  }
+  return data as OAuthPollStatusResponse;
 }
 
 export async function publishTikTokDraft(

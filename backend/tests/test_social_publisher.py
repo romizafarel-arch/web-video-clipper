@@ -637,3 +637,56 @@ def test_flask_youtube_publish_and_records_routes(tmp_path: Path, monkeypatch: p
     rec_body = rec_res.get_json()
     assert rec_body["total"] == 1
     assert rec_body["records"][0]["remote_publish_id"] == "yt_short_888"
+
+
+def test_youtube_oauth_canonical_loopback_and_persistent_status_polling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = tmp_path / "oauth_poll.db"
+    clipper_store.init_db(db)
+    monkeypatch.setattr(clipper_store, "DEFAULT_DB_PATH", db)
+    monkeypatch.setattr(cfg, "PORT", 5001)
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_ID", "yt_cid")
+    monkeypatch.setattr(cfg, "YOUTUBE_CLIENT_SECRET", "yt_csec")
+    monkeypatch.setattr(cfg, "YOUTUBE_REDIRECT_URI", "")
+
+    started = social_publisher.start_youtube_oauth(
+        label="Poll Test",
+        local_base_url="http://localhost:5173",
+    )
+    assert started["redirect_uri"] == "http://127.0.0.1:5001/api/social/youtube/callback"
+    state = started["state"]
+
+    # Simulate backend restart: clear in-memory dict; state must still resolve from SQLite.
+    social_publisher.oauth_state_store._items.clear()
+    pending_status = social_publisher.get_oauth_status(state, db_path=db)
+    assert pending_status["status"] == "pending"
+    assert pending_status["platform"] == "youtube"
+
+    fake_http = _FakeHttpClient()
+    fake_http.post_queue.append(
+        _DummyResponse(200, {"access_token": "tok_poll", "refresh_token": "ref_poll", "expires_in": 3600})
+    )
+    fake_http.get_queue.append(
+        _DummyResponse(
+            200,
+            {
+                "items": [
+                    {
+                        "id": "UC_POLL_99",
+                        "snippet": {"title": "Poll Channel", "customUrl": "@pollch"},
+                        "statistics": {"subscriberCount": "1200", "videoCount": "9"},
+                    }
+                ]
+            },
+        )
+    )
+    saved = social_publisher.complete_youtube_oauth(code="code_ok", state=state, db_path=db, http_client=fake_http)
+    assert saved["username"] == "@pollch"
+
+    done_status = social_publisher.get_oauth_status(state, db_path=db)
+    assert done_status["status"] == "completed"
+    assert done_status["account"]["id"] == saved["id"]
+
+    client = web_app.app.test_client()
+    api_res = client.get(f"/api/social/oauth/status/{state}")
+    assert api_res.status_code == 200
+    assert api_res.get_json()["status"] == "completed"

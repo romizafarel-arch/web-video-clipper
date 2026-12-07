@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import {
   BarChart3,
-  CheckCircle2,
   Flame,
-  Layers,
-  MessageSquare,
   Plus,
   RefreshCw,
   Search,
-  TrendingUp,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -22,6 +18,7 @@ import type {
   SyncPlatformId,
 } from '../types';
 import {
+  cancelCampaignSyncLogin,
   createCampaign,
   deleteCampaign,
   enrichCampaignBrief,
@@ -50,11 +47,13 @@ import {
   matchCampaignNiches,
   parseHashtagInput,
   toDatetimeLocalValue,
-  type BoardFilter,
   type CampaignFormState,
   type ScorePreview,
   type SortOption,
 } from './campaigns/campaignUtils';
+
+type FocusTab = 'all' | 'ready' | 'needs_brief' | 'niche_match';
+type StatusScope = 'all' | 'green' | 'active' | 'working' | 'completed' | 'archived';
 
 interface CampaignHubViewProps {
   config: AppConfig | null;
@@ -114,7 +113,8 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
   const [submissionsCampaign, setSubmissionsCampaign] = useState<Campaign | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [boardFilter, setBoardFilter] = useState<BoardFilter>('all');
+  const [focusTab, setFocusTab] = useState<FocusTab>('all');
+  const [statusScope, setStatusScope] = useState<StatusScope>('all');
   const [sortBy, setSortBy] = useState<SortOption>('score');
   const [searchQuery, setSearchQuery] = useState('');
   const [socialAccounts, setSocialAccounts] = useState<SocialAccount[]>([]);
@@ -126,6 +126,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
   const [isLoadingSyncStatus, setIsLoadingSyncStatus] = useState(true);
   const [syncStatusError, setSyncStatusError] = useState<string | null>(null);
   const [isOpeningLogin, setIsOpeningLogin] = useState(false);
+  const [isCancellingLogin, setIsCancellingLogin] = useState(false);
   const [isWaitingLoginClose, setIsWaitingLoginClose] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<CampaignSyncResult | null>(null);
@@ -287,6 +288,18 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
     }, 1500);
     return () => window.clearInterval(timer);
   }, [isWaitingLoginClose, runSyncForPlatform]);
+
+  useEffect(() => {
+    if (!isSyncing) return;
+    const timer = window.setInterval(() => {
+      void fetchCampaignSyncStatus()
+        .then((nextStatus) => {
+          setSyncStatus(nextStatus);
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [isSyncing]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -615,6 +628,22 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
     }
   };
 
+  const handleCancelSyncLogin = async () => {
+    setIsCancellingLogin(true);
+    try {
+      const res = await cancelCampaignSyncLogin();
+      setIsWaitingLoginClose(false);
+      toast.info(res.message);
+      window.setTimeout(() => {
+        void loadSyncStatus();
+      }, 700);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menutup browser login.');
+    } finally {
+      setIsCancellingLogin(false);
+    }
+  };
+
   const handleCopyInstallHint = async () => {
     const hint = syncStatus?.install_hint;
     if (!hint) return;
@@ -706,18 +735,23 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
   const filteredCampaigns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = campaigns.filter((c) => {
-      if (boardFilter === 'archived') {
+      if (statusScope === 'archived') {
         if (c.status !== 'archived') return false;
       } else {
         if (c.status === 'archived') return false;
-        if (boardFilter === 'niche_match' && matchCampaignNiches(c, activeNiches).length === 0) return false;
-        if (boardFilter === 'green' && c.profit_tier !== 'green') return false;
-        if (boardFilter === 'ready' && !isCampaignReady(c)) return false;
-        if (boardFilter === 'needs_brief' && isCampaignReady(c)) return false;
-        if ((boardFilter === 'active' || boardFilter === 'working' || boardFilter === 'completed') && c.status !== boardFilter) {
+        if (statusScope === 'green' && c.profit_tier !== 'green') return false;
+        if (
+          (statusScope === 'active' || statusScope === 'working' || statusScope === 'completed') &&
+          c.status !== statusScope
+        ) {
           return false;
         }
       }
+
+      if (focusTab === 'ready' && !isCampaignReady(c)) return false;
+      if (focusTab === 'needs_brief' && isCampaignReady(c)) return false;
+      if (focusTab === 'niche_match' && matchCampaignNiches(c, activeNiches).length === 0) return false;
+
       if (!q) return true;
       const haystack = [
         c.title,
@@ -749,28 +783,45 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
       return b.profit_score - a.profit_score;
     });
     return sorted;
-  }, [campaigns, boardFilter, searchQuery, sortBy, activeNiches]);
+  }, [campaigns, focusTab, statusScope, searchQuery, sortBy, activeNiches]);
 
   const firstCampaign = filteredCampaigns[0];
   const topPick =
-    boardFilter !== 'archived' && sortBy === 'score' && !searchQuery.trim() && firstCampaign && firstCampaign.profit_score >= 45
+    statusScope !== 'archived' && sortBy === 'score' && !searchQuery.trim() && firstCampaign && firstCampaign.profit_score >= 45
       ? firstCampaign
       : null;
   const otherCampaigns = topPick ? filteredCampaigns.slice(1) : filteredCampaigns;
 
   return (
     <section aria-labelledby="campaign-hub-heading" className="w-full max-w-7xl mx-auto space-y-5 pb-24 sm:pb-0">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div className="space-y-1">
+      {/* Studio Command Header + Inline Telemetry */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-1">
+        <div className="space-y-2 min-w-0">
           <h1
             id="campaign-hub-heading"
             className="font-headline text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-100"
           >
-            Campaign Hub &amp; Skor Cuan
+            Campaign Hub
           </h1>
           <p className="text-sm text-zinc-300 max-w-2xl">
-            Tarik campaign dari Motion Klip, TernakKlip, atau langsung channel Discord. Cek kesiapan brief, buka Discord 1-klik, dan hitung estimasi cuan sebelum potong VOD.
+            Tarik campaign lewat browser lokal, cek skor cuan, lalu langsung potong VOD di studio.
           </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs font-mono text-zinc-300">
+            <span>
+              Aktif: <strong className="text-zinc-100">{boardStats.total}</strong>
+            </span>
+            <span>
+              Siap garap: <strong className="text-emerald-300">{boardStats.readyCount}</strong>
+            </span>
+            <span>
+              Skor hijau: <strong className="text-cyan-300">{boardStats.greenCount}</strong>
+            </span>
+            {boardStats.avgCpm > 0 && (
+              <span>
+                Rata CPM: <strong className="text-amber-300">{formatIdr(boardStats.avgCpm)}</strong>
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -791,56 +842,10 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
             className="hidden sm:inline-flex min-h-[44px] h-11 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white gap-2 text-xs sm:text-sm font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Tambah Campaign</span>
+            <span>Tambah Manual</span>
           </Button>
         </div>
       </div>
-
-      <dl aria-label="Ringkasan campaign" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {[
-          {
-            id: 'total',
-            label: 'Total Campaign',
-            value: String(boardStats.total),
-            sub: `${boardStats.needsBriefCount} butuh brief Discord`,
-            Icon: Layers,
-            iconClass: 'text-violet-400',
-          },
-          {
-            id: 'ready',
-            label: 'Siap Garap',
-            value: String(boardStats.readyCount),
-            sub: 'Sudah punya link VOD sumber',
-            Icon: MessageSquare,
-            iconClass: 'text-cyan-400',
-          },
-          {
-            id: 'green',
-            label: 'Hijau · Gas',
-            value: String(boardStats.greenCount),
-            sub: 'Skor 70 ke atas, layak digarap',
-            Icon: CheckCircle2,
-            iconClass: 'text-emerald-400',
-          },
-          {
-            id: 'cpm',
-            label: 'Rata-rata CPM',
-            value: boardStats.avgCpm > 0 ? formatIdr(boardStats.avgCpm) : '-',
-            sub: 'per 1.000 views',
-            Icon: TrendingUp,
-            iconClass: 'text-amber-400',
-          },
-        ].map(({ id, label, value, sub, Icon, iconClass }) => (
-          <div key={id} className="min-w-0 rounded-2xl border border-white/[0.08] bg-[#12121A] p-3.5 sm:p-4">
-            <dt className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
-              <Icon className={`w-3.5 h-3.5 shrink-0 ${iconClass}`} aria-hidden="true" />
-              {label}
-            </dt>
-            <dd className="mt-1.5 truncate font-mono text-lg sm:text-2xl font-bold text-zinc-100">{value}</dd>
-            <dd className="mt-0.5 truncate text-xs text-zinc-400">{sub}</dd>
-          </div>
-        ))}
-      </dl>
 
       {boardStats.submittedCount > 0 && (
         <div
@@ -871,36 +876,6 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
         </div>
       )}
 
-      {(boardStats.lowCompBest || boardStats.urgentBudgetGood) && (
-        <div
-          aria-label="Radar Peluang Campaign"
-          className="rounded-2xl border border-amber-500/30 bg-[#12121A] px-4 py-3 flex flex-wrap items-center gap-2.5 text-xs"
-        >
-          <span className="inline-flex items-center gap-1.5 font-bold text-amber-300">
-            <Flame className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Radar Peluang:
-          </span>
-          {boardStats.lowCompBest && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery(boardStats.lowCompBest.title)}
-              className="min-h-[44px] rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-emerald-100 hover:bg-emerald-900/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-            >
-              Saingan sepi + CPM tinggi: <strong>{boardStats.lowCompBest.title}</strong> ({formatIdr(boardStats.lowCompBest.cpm_idr)} · {boardStats.lowCompBest.competitor_count} pesaing)
-            </button>
-          )}
-          {boardStats.urgentBudgetGood && boardStats.urgentBudgetGood.id !== boardStats.lowCompBest?.id && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery(boardStats.urgentBudgetGood.title)}
-              className="min-h-[44px] rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-1.5 text-amber-100 hover:bg-amber-900/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            >
-              Deadline dekat + budget tebal: <strong>{boardStats.urgentBudgetGood.title}</strong>
-            </button>
-          )}
-        </div>
-      )}
-
       <CampaignSyncBar
         syncPlatform={syncPlatform}
         onChangePlatform={(platform) => {
@@ -915,59 +890,103 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
         isLoadingSyncStatus={isLoadingSyncStatus}
         syncStatusError={syncStatusError}
         isOpeningLogin={isOpeningLogin}
+        isCancellingLogin={isCancellingLogin}
         isWaitingLoginClose={isWaitingLoginClose}
         isSyncing={isSyncing}
         lastSyncResult={lastSyncResult}
         onDismissResult={() => setLastSyncResult(null)}
         selectedSyncPlatformInfo={selectedSyncPlatformInfo}
         onOpenSyncLogin={() => void handleOpenSyncLogin()}
+        onCancelSyncLogin={() => void handleCancelSyncLogin()}
         onRunSyncNow={() => void runSyncForPlatform(syncPlatform, syncUrlOverride.trim() || undefined)}
         onCopyInstallHint={() => void handleCopyInstallHint()}
       />
 
+      {(boardStats.lowCompBest || boardStats.urgentBudgetGood) && (
+        <div
+          aria-label="Radar Peluang Campaign"
+          className="rounded-2xl border border-amber-500/30 bg-[#12121A] px-4 py-3 flex flex-wrap items-center gap-2.5 text-xs"
+        >
+          <span className="inline-flex items-center gap-1.5 font-bold text-amber-300">
+            <Flame className="w-4 h-4 shrink-0" aria-hidden="true" />
+            Peluang Cepat:
+          </span>
+          {boardStats.lowCompBest && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery(boardStats.lowCompBest.title)}
+              className="min-h-[44px] rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-emerald-100 hover:bg-emerald-900/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+              Saingan sepi: <strong>{boardStats.lowCompBest.title}</strong> ({formatIdr(boardStats.lowCompBest.cpm_idr)} · {boardStats.lowCompBest.competitor_count} pesaing)
+            </button>
+          )}
+          {boardStats.urgentBudgetGood && boardStats.urgentBudgetGood.id !== boardStats.lowCompBest?.id && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery(boardStats.urgentBudgetGood.title)}
+              className="min-h-[44px] rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-1.5 text-amber-100 hover:bg-amber-900/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              Deadline dekat: <strong>{boardStats.urgentBudgetGood.title}</strong>
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="space-y-4">
-        <div className="rounded-2xl border border-white/[0.1] bg-[#12121A] p-3.5 sm:p-4 space-y-3">
+        <div className="rounded-2xl border border-white/[0.1] bg-[#12121A] p-3.5 sm:p-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div
               role="group"
-              aria-label="Filter daftar campaign"
+              aria-label="Filter utama campaign"
               className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto px-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
             >
               {(
                 [
                   { id: 'all', label: `Semua (${boardStats.total})` },
-                  ...(activeNiches.length > 0
-                    ? [{ id: 'niche_match' as BoardFilter, label: `Cocok Profil (${nicheMatchedCount})` }]
-                    : []),
                   { id: 'ready', label: `Siap Garap (${boardStats.readyCount})` },
                   { id: 'needs_brief', label: `Butuh Brief (${boardStats.needsBriefCount})` },
-                  { id: 'green', label: `Hijau (${boardStats.greenCount})` },
-                  { id: 'active', label: 'Aktif' },
-                  { id: 'working', label: 'Digarap' },
-                  { id: 'completed', label: 'Selesai' },
-                  { id: 'archived', label: `Arsip (${boardStats.archivedCount})` },
-                ] as ReadonlyArray<{ id: BoardFilter; label: string }>
-              ).map((chip) => {
-                const active = boardFilter === chip.id;
+                  ...(activeNiches.length > 0
+                    ? [{ id: 'niche_match' as FocusTab, label: `Cocok Profil (${nicheMatchedCount})` }]
+                    : []),
+                ] as ReadonlyArray<{ id: FocusTab; label: string }>
+              ).map((tab) => {
+                const active = focusTab === tab.id;
                 return (
                   <button
-                    key={chip.id}
+                    key={tab.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setBoardFilter(chip.id)}
-                    className={`min-h-[44px] shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                    onClick={() => setFocusTab(tab.id)}
+                    className={`min-h-[44px] shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
                       active
                         ? 'bg-violet-600 border-violet-500 text-white'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-900'
+                        : 'bg-[#060609] border-white/10 text-zinc-300 hover:text-white hover:bg-zinc-900'
                     }`}
                   >
-                    {chip.label}
+                    {tab.label}
                   </button>
                 );
               })}
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+              <label htmlFor="campaign-status-scope" className="sr-only">
+                Filter status campaign
+              </label>
+              <select
+                id="campaign-status-scope"
+                value={statusScope}
+                onChange={(e) => setStatusScope(e.target.value as StatusScope)}
+                className="min-h-[44px] h-11 rounded-xl border border-white/15 bg-[#060609] px-3 text-xs sm:text-sm font-medium text-zinc-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+              >
+                <option value="all">Status: Semua Aktif</option>
+                <option value="green">Skor Hijau 70+ ({boardStats.greenCount})</option>
+                <option value="active">Belum Digarap</option>
+                <option value="working">Sedang Digarap</option>
+                <option value="completed">Selesai</option>
+                <option value="archived">Arsip ({boardStats.archivedCount})</option>
+              </select>
+
               <label htmlFor="campaign-sort-select" className="sr-only">
                 Urutkan campaign
               </label>
@@ -975,7 +994,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
                 id="campaign-sort-select"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
-                className="min-h-[44px] h-11 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs sm:text-sm font-medium text-zinc-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                className="min-h-[44px] h-11 rounded-xl border border-white/15 bg-[#060609] px-3 text-xs sm:text-sm font-medium text-zinc-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
               >
                 <option value="score">Urut: Skor Cuan</option>
                 <option value="cpm">Urut: CPM Tertinggi</option>
@@ -983,7 +1002,7 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
                 <option value="deadline">Urut: Deadline Terdekat</option>
               </select>
 
-              <div className="relative w-full sm:w-56">
+              <div className="relative w-full sm:w-52">
                 <Search
                   aria-hidden="true"
                   className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -992,9 +1011,9 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari judul, kreator, #tag..."
+                  placeholder="Cari judul, kreator..."
                   aria-label="Cari campaign"
-                  className="min-h-[44px] h-11 pl-9 pr-3 rounded-lg bg-zinc-950 border-zinc-700 text-zinc-100 placeholder-zinc-400 text-sm"
+                  className="min-h-[44px] h-11 pl-9 pr-3 rounded-xl bg-[#060609] border-white/15 text-zinc-100 placeholder-zinc-400 text-sm"
                 />
               </div>
             </div>
@@ -1075,7 +1094,8 @@ export const CampaignHubView: FC<CampaignHubViewProps> = ({
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setBoardFilter('all');
+                  setFocusTab('all');
+                  setStatusScope('all');
                   setSearchQuery('');
                 }}
                 className="min-h-[44px] h-11 px-4 rounded-lg border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800 hover:text-white cursor-pointer"

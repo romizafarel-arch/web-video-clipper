@@ -118,6 +118,20 @@ CREATE TABLE IF NOT EXISTS campaign_submissions (
 
 CREATE INDEX IF NOT EXISTS idx_submissions_campaign
     ON campaign_submissions(campaign_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    code_verifier TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    niche TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    account_id TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
 """
 
 
@@ -1161,3 +1175,138 @@ def delete_social_account(account_id: str, db_path: Optional[Path | str] = None)
             return cur.rowcount > 0
         finally:
             conn.close()
+
+
+def create_oauth_state(
+    state: str,
+    platform: str,
+    redirect_uri: str,
+    code_verifier: str,
+    label: str = "",
+    niche: str = "",
+    ttl_seconds: int = 600,
+    db_path: Optional[Path | str] = None,
+) -> None:
+    init_db(db_path)
+    now = datetime.now(timezone.utc).timestamp()
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            conn.execute("DELETE FROM oauth_states WHERE expires_at <= ?", (now,))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO oauth_states (
+                    state, platform, redirect_uri, code_verifier, label, niche,
+                    status, account_id, error_message, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, '', ?, ?)
+                """,
+                (
+                    state,
+                    str(platform or "tiktok").strip().lower(),
+                    redirect_uri,
+                    code_verifier,
+                    label.strip(),
+                    niche.strip(),
+                    now,
+                    now + max(60, int(ttl_seconds)),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def consume_oauth_state(
+    state: str,
+    db_path: Optional[Path | str] = None,
+) -> Optional[Dict[str, Any]]:
+    if not state:
+        return None
+    init_db(db_path)
+    now = datetime.now(timezone.utc).timestamp()
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM oauth_states WHERE state = ? AND status = 'pending' AND expires_at > ?",
+                (state, now),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE oauth_states SET status = 'processing', expires_at = ? WHERE state = ?",
+                (max(float(row["expires_at"]), now + 180.0), state),
+            )
+            conn.commit()
+            return dict(row)
+        finally:
+            conn.close()
+
+
+def finish_oauth_state(
+    state: str,
+    ok: bool,
+    account_id: Optional[str] = None,
+    error_message: str = "",
+    db_path: Optional[Path | str] = None,
+) -> None:
+    if not state:
+        return
+    init_db(db_path)
+    now = datetime.now(timezone.utc).timestamp()
+    status = "completed" if ok else "failed"
+    with _db_lock:
+        conn = _connect(db_path)
+        try:
+            conn.execute(
+                """
+                UPDATE oauth_states
+                SET status = ?, account_id = ?, error_message = ?, expires_at = ?
+                WHERE state = ?
+                """,
+                (status, account_id, str(error_message or "")[:500], now + 180.0, state),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_oauth_state_status(
+    state: str,
+    account_db_path: Optional[Path | str] = None,
+    state_db_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    if not state:
+        return {"state": "", "status": "expired", "platform": "", "account": None, "error": "State kosong."}
+    init_db(state_db_path)
+    now = datetime.now(timezone.utc).timestamp()
+    with _db_lock:
+        conn = _connect(state_db_path)
+        try:
+            row = conn.execute(
+                "SELECT state, platform, status, account_id, error_message, expires_at FROM oauth_states WHERE state = ?",
+                (state,),
+            ).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return {"state": state, "status": "expired", "platform": "", "account": None, "error": "Sesi otorisasi tidak ditemukan atau sudah kadaluarsa."}
+    status = str(row["status"] or "pending")
+    if status in ("pending", "processing") and float(row["expires_at"] or 0) <= now:
+        return {
+            "state": state,
+            "platform": str(row["platform"] or ""),
+            "status": "expired",
+            "account": None,
+            "error": "Sesi otorisasi kadaluarsa. Ulangi koneksi akun.",
+        }
+    account = None
+    if status == "completed" and row["account_id"]:
+        account = get_social_account(str(row["account_id"]), include_tokens=False, db_path=account_db_path)
+    return {
+        "state": state,
+        "platform": str(row["platform"] or ""),
+        "status": status,
+        "account": account,
+        "error": str(row["error_message"] or "") or None,
+    }

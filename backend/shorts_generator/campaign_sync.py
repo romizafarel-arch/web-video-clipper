@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
@@ -127,6 +128,7 @@ _CAMPAIGN_SIGNAL_RE = re.compile(
 
 _browser_lock = threading.Lock()
 _login_state_lock = threading.Lock()
+_login_cancel_event = threading.Event()
 _login_browser_state: Dict[str, Any] = {
     "open": False,
     "platform": None,
@@ -134,6 +136,65 @@ _login_browser_state: Dict[str, Any] = {
     "started_at": None,
     "last_error": None,
 }
+_sync_progress_lock = threading.Lock()
+_sync_progress: Dict[str, Any] = {
+    "active": False,
+    "platform": None,
+    "stage": "idle",
+    "detail_current": 0,
+    "detail_total": 0,
+    "message": "",
+}
+
+
+def _set_sync_progress(
+    active: bool,
+    platform: Optional[str] = None,
+    stage: str = "idle",
+    message: str = "",
+    detail_current: int = 0,
+    detail_total: int = 0,
+) -> None:
+    with _sync_progress_lock:
+        _sync_progress.update(
+            {
+                "active": active,
+                "platform": platform,
+                "stage": stage,
+                "detail_current": detail_current,
+                "detail_total": detail_total,
+                "message": message,
+            }
+        )
+
+
+def _session_meta_file(profile_dir: Path) -> Path:
+    return profile_dir / "session_meta.json"
+
+
+def _read_all_session_meta(profile_dir: Path) -> Dict[str, Dict[str, Any]]:
+    path = _session_meta_file(profile_dir)
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
+    except Exception:
+        pass
+    return {}
+
+
+def _update_session_meta(profile_dir: Path, platform: str, patch: Dict[str, Any]) -> None:
+    data = _read_all_session_meta(profile_dir)
+    current = dict(data.get(platform) or {})
+    current.update(patch)
+    data[platform] = current
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        _session_meta_file(profile_dir).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def is_playwright_installed() -> bool:
@@ -174,25 +235,40 @@ def get_sync_status(profile_dir: Optional[Path] = None) -> Dict[str, Any]:
         login_open = bool(_login_browser_state["open"])
         login_platform = _login_browser_state["platform"]
         last_error = _login_browser_state["last_error"]
+    with _sync_progress_lock:
+        progress_snapshot = dict(_sync_progress)
 
+    has_profile = _profile_has_session(target_profile)
+    session_meta = _read_all_session_meta(target_profile)
     platforms = []
     for pid, meta in SUPPORTED_SYNC_PLATFORMS.items():
         env_url = os.getenv(meta["env_var"], "").strip()
+        pmeta = session_meta.get(pid) or {}
+        raw_state = str(pmeta.get("state") or "").strip()
+        if raw_state in {"connected", "needs_login", "unverified"}:
+            session_state = raw_state
+        else:
+            session_state = "unverified" if has_profile else "needs_login"
         platforms.append(
             {
                 "id": pid,
                 "label": meta["label"],
                 "default_url": env_url or meta["default_url"],
+                "session_state": session_state,
+                "last_login_at": pmeta.get("last_login_at"),
+                "last_sync_at": pmeta.get("last_sync_at"),
+                "last_synced_count": int(pmeta.get("last_synced_count") or 0),
             }
         )
 
     return {
         "playwright_installed": is_playwright_installed(),
-        "profile_exists": _profile_has_session(target_profile),
+        "profile_exists": has_profile,
         "profile_dir": str(target_profile),
         "login_browser_open": login_open,
         "login_platform": login_platform,
         "last_login_error": last_error,
+        "sync_progress": progress_snapshot,
         "platforms": platforms,
         "install_hint": INSTALL_HINT,
     }
@@ -925,6 +1001,9 @@ def _fetch_page_snapshot(
     from playwright.sync_api import sync_playwright  # type: ignore
 
     profile_dir.mkdir(parents=True, exist_ok=True)
+    pid = str(platform_meta.get("id") or "")
+    plabel = str(platform_meta.get("label") or pid)
+    _set_sync_progress(True, pid, "opening_browser", f"Membuka browser lokal untuk {plabel}...")
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             user_data_dir=str(profile_dir),
@@ -933,6 +1012,7 @@ def _fetch_page_snapshot(
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()
+            _set_sync_progress(True, pid, "reading_list", f"Membaca daftar campaign di {plabel}...")
             page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
             try:
                 page.wait_for_load_state("networkidle", timeout=min(8_000, timeout_ms))
@@ -959,7 +1039,16 @@ def _fetch_page_snapshot(
                 max_detail_visits=max_detail_visits,
             )
             detail_pages: Dict[str, Dict[str, Any]] = {}
-            for d_url in detail_urls:
+            total_details = len(detail_urls)
+            for idx, d_url in enumerate(detail_urls, start=1):
+                _set_sync_progress(
+                    True,
+                    pid,
+                    "enriching_details",
+                    f"Mengintip detail & link VOD ({idx}/{total_details})...",
+                    detail_current=idx,
+                    detail_total=total_details,
+                )
                 try:
                     page.goto(d_url, wait_until="domcontentloaded", timeout=min(12_000, timeout_ms))
                     page.wait_for_timeout(900)
@@ -1056,7 +1145,7 @@ def _run_login_browser_worker(
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto(target_url, wait_until="domcontentloaded", timeout=30_000)
                 deadline = time.monotonic() + max_wait_sec
-                while time.monotonic() < deadline:
+                while time.monotonic() < deadline and not _login_cancel_event.is_set():
                     pages = context.pages
                     if not pages:
                         break
@@ -1077,9 +1166,18 @@ def _run_login_browser_worker(
         with _login_state_lock:
             _login_browser_state["last_error"] = str(exc)
     else:
-        if last_usable_url:
+        if last_usable_url and not _login_cancel_event.is_set():
             _save_learned_sync_url(profile_dir, platform, last_usable_url)
+            _update_session_meta(
+                profile_dir,
+                platform,
+                {
+                    "state": "connected",
+                    "last_login_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
     finally:
+        _login_cancel_event.clear()
         with _login_state_lock:
             _login_browser_state["open"] = False
             _login_browser_state["platform"] = None
@@ -1089,6 +1187,25 @@ def _run_login_browser_worker(
                 _browser_lock.release()
             except RuntimeError:
                 pass
+
+
+def cancel_login_browser() -> Dict[str, Any]:
+    """Request graceful close of an open Playwright login browser and release lock."""
+    with _login_state_lock:
+        was_open = bool(_login_browser_state["open"])
+        platform = _login_browser_state["platform"]
+    if was_open:
+        _login_cancel_event.set()
+        return {
+            "status": "cancelling",
+            "platform": platform,
+            "message": "Menutup jendela login browser dan melepas kunci sesi...",
+        }
+    return {
+        "status": "idle",
+        "platform": None,
+        "message": "Tidak ada jendela login browser yang sedang aktif.",
+    }
 
 
 def open_login_browser(
@@ -1121,6 +1238,7 @@ def open_login_browser(
             "message": "Browser profil sedang digunakan oleh sesi login atau sync lain. Tutup jendela browser tersebut lebih dulu.",
         }
 
+    _login_cancel_event.clear()
     with _login_state_lock:
         _login_browser_state.update(
             {
@@ -1345,9 +1463,11 @@ def sync_campaigns_from_platform(
         }
 
     try:
+        _set_sync_progress(True, meta["id"], "opening_browser", f"Menyiapkan sync {meta['label']}...")
         fetcher = fetch_snapshot_fn or _fetch_page_snapshot
         snapshot = fetcher(meta, resolved_url, target_profile, max_items=capped_items)
     except Exception as exc:
+        _set_sync_progress(False)
         return {
             "status": "error",
             "platform": meta["id"],
@@ -1371,6 +1491,8 @@ def sync_campaigns_from_platform(
 
     blocked = detect_access_block(final_url, page_title, body_text)
     if blocked:
+        _update_session_meta(target_profile, meta["id"], {"state": "needs_login"})
+        _set_sync_progress(False)
         return {
             "status": blocked["status"],
             "platform": meta["id"],
@@ -1385,111 +1507,124 @@ def sync_campaigns_from_platform(
             "message": blocked["reason"],
         }
 
-    extraction_mode = "selector"
-    parsed_items = (
-        []
-        if meta["id"] == "discord"
-        else extract_cards_deterministic(
-            platform=meta["id"],
-            raw_cards=raw_cards,
-            base_url=final_url,
-            max_items=capped_items,
+    _set_sync_progress(True, meta["id"], "saving", f"Mengekstrak & menghitung skor campaign {meta['label']}...")
+    try:
+        extraction_mode = "selector"
+        parsed_items = (
+            []
+            if meta["id"] == "discord"
+            else extract_cards_deterministic(
+                platform=meta["id"],
+                raw_cards=raw_cards,
+                base_url=final_url,
+                max_items=capped_items,
+            )
         )
-    )
 
-    detail_pages = snapshot.get("detail_pages") if isinstance(snapshot.get("detail_pages"), dict) else {}
-    if parsed_items and detail_pages:
-        _apply_detail_pages_enrichment(parsed_items, detail_pages)
+        detail_pages = snapshot.get("detail_pages") if isinstance(snapshot.get("detail_pages"), dict) else {}
+        if parsed_items and detail_pages:
+            _apply_detail_pages_enrichment(parsed_items, detail_pages)
 
-    if not parsed_items and body_text.strip():
-        extraction_mode = "llm_fallback"
-        parsed_items = extract_via_llm_fallback(
-            platform=meta["id"],
-            body_text=body_text,
-            config=config,
-            parser_fn=llm_parser_fn,
+        if not parsed_items and body_text.strip():
+            extraction_mode = "llm_fallback"
+            parsed_items = extract_via_llm_fallback(
+                platform=meta["id"],
+                body_text=body_text,
+                config=config,
+                parser_fn=llm_parser_fn,
+            )
+            if meta["id"] == "discord" and parsed_items:
+                for item in parsed_items:
+                    if not item.get("discord_url"):
+                        item["discord_url"] = final_url
+                    if not item.get("campaign_url"):
+                        item["campaign_url"] = final_url
+
+        if not parsed_items:
+            return {
+                "status": "empty",
+                "platform": meta["id"],
+                "platform_label": meta["label"],
+                "target_url": resolved_url,
+                "final_url": final_url,
+                "extraction_mode": "none",
+                "synced_count": 0,
+                "created_count": 0,
+                "updated_count": 0,
+                "campaigns": [],
+                "message": (
+                    f"Tidak ditemukan daftar campaign di {meta['label']} ({final_url}). "
+                    "Pastikan URL mengarah ke halaman daftar campaign atau gunakan Smart Paste."
+                ),
+            }
+
+        existing_rows = clipper_store.list_campaigns(platform=meta["id"], db_path=db_path)
+        existing_by_ext: Dict[str, Dict[str, Any]] = {
+            str(row.get("external_id") or "").strip(): row
+            for row in existing_rows
+            if str(row.get("external_id") or "").strip()
+        }
+
+        saved_campaigns: List[Dict[str, Any]] = []
+        created_count = 0
+        updated_count = 0
+
+        for item in parsed_items:
+            ext_id = str(item.get("external_id") or "").strip()
+            existing = existing_by_ext.get(ext_id) if ext_id else None
+            if existing is not None:
+                scored = _merge_synced_with_existing(item, existing)
+            elif "profit_score" in item and "score_reasons" in item:
+                scored = item
+            else:
+                scored = {**item, **calculate_profitability_score(item)}
+            saved = clipper_store.upsert_campaign(scored, db_path=db_path)
+            fresh_score = calculate_profitability_score(saved)
+            if (
+                fresh_score["profit_score"] != saved.get("profit_score")
+                or fresh_score["profit_tier"] != saved.get("profit_tier")
+                or fresh_score["score_reasons"] != saved.get("score_reasons")
+            ):
+                saved = clipper_store.update_campaign(saved["id"], fresh_score, db_path=db_path) or saved
+            saved.update(fresh_score)
+            saved_campaigns.append(saved)
+            if existing is not None:
+                updated_count += 1
+            else:
+                created_count += 1
+            if ext_id:
+                existing_by_ext[ext_id] = saved
+
+        _update_session_meta(
+            target_profile,
+            meta["id"],
+            {
+                "state": "connected",
+                "last_sync_at": datetime.now(timezone.utc).isoformat(),
+                "last_synced_count": len(saved_campaigns),
+            },
         )
-        if meta["id"] == "discord" and parsed_items:
-            for item in parsed_items:
-                if not item.get("discord_url"):
-                    item["discord_url"] = final_url
-                if not item.get("campaign_url"):
-                    item["campaign_url"] = final_url
-
-    if not parsed_items:
+        mode_label = "selector DOM" if extraction_mode == "selector" else "fallback AI"
+        for item in saved_campaigns:
+            item["brief_readiness"] = compute_brief_readiness(item)
         return {
-            "status": "empty",
+            "status": "ok",
             "platform": meta["id"],
             "platform_label": meta["label"],
             "target_url": resolved_url,
             "final_url": final_url,
-            "extraction_mode": "none",
-            "synced_count": 0,
-            "created_count": 0,
-            "updated_count": 0,
-            "campaigns": [],
+            "extraction_mode": extraction_mode,
+            "synced_count": len(saved_campaigns),
+            "created_count": created_count,
+            "updated_count": updated_count,
+            "campaigns": saved_campaigns,
             "message": (
-                f"Tidak ditemukan daftar campaign di {meta['label']} ({final_url}). "
-                "Pastikan URL mengarah ke halaman daftar campaign atau gunakan Smart Paste."
+                f"Sync {meta['label']} selesai via {mode_label}: "
+                f"{created_count} baru, {updated_count} diperbarui."
             ),
         }
-
-    existing_rows = clipper_store.list_campaigns(platform=meta["id"], db_path=db_path)
-    existing_by_ext: Dict[str, Dict[str, Any]] = {
-        str(row.get("external_id") or "").strip(): row
-        for row in existing_rows
-        if str(row.get("external_id") or "").strip()
-    }
-
-    saved_campaigns: List[Dict[str, Any]] = []
-    created_count = 0
-    updated_count = 0
-
-    for item in parsed_items:
-        ext_id = str(item.get("external_id") or "").strip()
-        existing = existing_by_ext.get(ext_id) if ext_id else None
-        if existing is not None:
-            scored = _merge_synced_with_existing(item, existing)
-        elif "profit_score" in item and "score_reasons" in item:
-            scored = item
-        else:
-            scored = {**item, **calculate_profitability_score(item)}
-        saved = clipper_store.upsert_campaign(scored, db_path=db_path)
-        fresh_score = calculate_profitability_score(saved)
-        if (
-            fresh_score["profit_score"] != saved.get("profit_score")
-            or fresh_score["profit_tier"] != saved.get("profit_tier")
-            or fresh_score["score_reasons"] != saved.get("score_reasons")
-        ):
-            saved = clipper_store.update_campaign(saved["id"], fresh_score, db_path=db_path) or saved
-        saved.update(fresh_score)
-        saved_campaigns.append(saved)
-        if existing is not None:
-            updated_count += 1
-        else:
-            created_count += 1
-        if ext_id:
-            existing_by_ext[ext_id] = saved
-
-    mode_label = "selector DOM" if extraction_mode == "selector" else "fallback AI"
-    for item in saved_campaigns:
-        item["brief_readiness"] = compute_brief_readiness(item)
-    return {
-        "status": "ok",
-        "platform": meta["id"],
-        "platform_label": meta["label"],
-        "target_url": resolved_url,
-        "final_url": final_url,
-        "extraction_mode": extraction_mode,
-        "synced_count": len(saved_campaigns),
-        "created_count": created_count,
-        "updated_count": updated_count,
-        "campaigns": saved_campaigns,
-        "message": (
-            f"Sync {meta['label']} selesai via {mode_label}: "
-            f"{created_count} baru, {updated_count} diperbarui."
-        ),
-    }
+    finally:
+        _set_sync_progress(False)
 
 
 def enrich_campaign_brief(

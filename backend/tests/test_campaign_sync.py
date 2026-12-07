@@ -734,3 +734,60 @@ def test_flask_enrich_brief_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert data["status"] == "ok"
     assert data["campaign"]["source_url"] == "https://youtu.be/test123"
     assert data["campaign"]["brief_readiness"] == "ready"
+
+
+def test_sync_status_tracks_per_platform_session_and_cancel_login(tmp_path: Path):
+    profile_dir = tmp_path / "profile"
+    db_file = tmp_path / "sync_meta.db"
+
+    initial = campaign_sync.get_sync_status(profile_dir=profile_dir)
+    mk_init = next(p for p in initial["platforms"] if p["id"] == "motion_klip")
+    assert mk_init["session_state"] == "needs_login"
+    assert initial["sync_progress"]["active"] is False
+
+    # Successful sync marks motion_klip connected while leaving ternakklip unverified.
+    ok_res = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *a, **kw: {
+            "final_url": "https://www.motionklip.online/explore",
+            "title": "Explore Motion Klip",
+            "body_text": "Campaign Podcast CPM Rp 25.000",
+            "cards": [
+                {
+                    "text": "Podcast Bisnis Viral\nRp 25.000 / 1K\nBudget Rp 50.000.000\nSisa 80%",
+                    "href": "/campaign/pod-1",
+                    "links": ["https://www.motionklip.online/campaign/pod-1"],
+                }
+            ],
+        },
+    )
+    assert ok_res["status"] == "ok"
+    after_ok = campaign_sync.get_sync_status(profile_dir=profile_dir)
+    mk_after = next(p for p in after_ok["platforms"] if p["id"] == "motion_klip")
+    tk_after = next(p for p in after_ok["platforms"] if p["id"] == "ternakklip")
+    assert mk_after["session_state"] == "connected"
+    assert mk_after["last_synced_count"] >= 1
+    assert tk_after["session_state"] == "unverified"
+
+    # Login wall flips platform back to needs_login.
+    login_res = campaign_sync.sync_campaigns_from_platform(
+        platform="motion_klip",
+        db_path=db_file,
+        profile_dir=profile_dir,
+        fetch_snapshot_fn=lambda *a, **kw: {
+            "final_url": "https://www.motionklip.online/login",
+            "title": "Masuk ke Akun",
+            "body_text": "Sign in to Motion Klip",
+            "cards": [],
+        },
+    )
+    assert login_res["status"] == "login_required"
+    after_wall = campaign_sync.get_sync_status(profile_dir=profile_dir)
+    mk_wall = next(p for p in after_wall["platforms"] if p["id"] == "motion_klip")
+    assert mk_wall["session_state"] == "needs_login"
+
+    # Idle cancel returns cleanly.
+    cancel = campaign_sync.cancel_login_browser()
+    assert cancel["status"] == "idle"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import {
   AlertCircle,
   Check,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Film,
   Globe,
+  KeyRound,
   Link2,
   QrCode,
   Radio,
@@ -20,6 +21,7 @@ import {
   Upload,
   UserCheck,
   Video,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -43,6 +45,7 @@ import {
   fetchHistory,
   fetchPublishRecords,
   fetchSocialAccounts,
+  fetchSocialOAuthStatus,
   fetchTunnelStatus,
   formatIdr,
   formatPlatformLabel,
@@ -160,9 +163,12 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
   const [connectingPlatform, setConnectingPlatform] = useState<'tiktok' | 'youtube' | null>(null);
   const [pendingAuth, setPendingAuth] = useState<{
     platform: 'tiktok' | 'youtube';
+    state: string;
     authUrl: string;
     redirectUri: string;
   } | null>(null);
+  const [showCredsPanel, setShowCredsPanel] = useState(false);
+  const credsSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Per-account edit state
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
@@ -282,12 +288,42 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
         setNewNiche('');
         void loadAll();
       } else {
+        setPendingAuth(null);
         toast.error(data.message || 'Otorisasi OAuth gagal.');
       }
     };
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, [loadAll]);
+
+  // Fallback polling when COOP headers sever window.opener postMessage on Google/TikTok OAuth.
+  useEffect(() => {
+    if (!pendingAuth?.state) return;
+    let active = true;
+    const stateToken = pendingAuth.state;
+    const timer = window.setInterval(() => {
+      void fetchSocialOAuthStatus(stateToken)
+        .then((res) => {
+          if (!active) return;
+          if (res.status === 'completed') {
+            setPendingAuth(null);
+            setNewLabel('');
+            setNewNiche('');
+            const label = res.account?.label || res.account?.username || 'Akun sosmed';
+            toast.success(`${label} berhasil terhubung.`);
+            void loadAll();
+          } else if (res.status === 'failed' || res.status === 'expired') {
+            setPendingAuth(null);
+            toast.error(res.error || 'Otorisasi OAuth gagal atau kadaluarsa.');
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [pendingAuth?.state, loadAll]);
 
   const activeNiches = useMemo(() => extractNichesFromAccounts(accounts), [accounts]);
 
@@ -365,9 +401,20 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
   }, [publishRecords]);
 
   const defaultYoutubeCallbackUrl = useMemo(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5001';
-    return `${origin}/api/social/youtube/callback`;
+    if (typeof window === 'undefined') return 'http://127.0.0.1:5001/api/social/youtube/callback';
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return 'http://127.0.0.1:5001/api/social/youtube/callback';
+    }
+    return `${window.location.origin}/api/social/youtube/callback`;
   }, []);
+
+  const openCredentialsSetup = () => {
+    setShowCredsPanel(true);
+    window.setTimeout(() => {
+      credsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
 
   const handleCopyText = async (key: string, text: string, successLabel: string) => {
     try {
@@ -381,6 +428,17 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
   };
 
   const handleConnect = async (platform: 'tiktok' | 'youtube') => {
+    const hasCreds = platform === 'tiktok' ? Boolean(config?.has_tiktok_credentials) : Boolean(config?.has_youtube_credentials);
+    if (!hasCreds) {
+      openCredentialsSetup();
+      toast.info(
+        platform === 'tiktok'
+          ? 'Isi Client Key & Client Secret TikTok di panel Kredensial OAuth dulu.'
+          : 'Isi Google OAuth Client ID & Client Secret di panel Kredensial OAuth dulu.'
+      );
+      return;
+    }
+
     setConnectingPlatform(platform);
     try {
       const res =
@@ -388,7 +446,12 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
           ? await startTikTokOAuth({ label: newLabel.trim(), niche: newNiche.trim(), auto_tunnel: true })
           : await startYouTubeOAuth({ label: newLabel.trim(), niche: newNiche.trim() });
 
-      setPendingAuth({ platform, authUrl: res.auth_url, redirectUri: res.redirect_uri });
+      setPendingAuth({
+        platform,
+        state: res.state,
+        authUrl: res.auth_url,
+        redirectUri: res.redirect_uri,
+      });
       const popup = window.open(res.auth_url, `${platform}_oauth`, 'width=560,height=720,noopener=no');
       if (!popup) {
         toast.info('Popup diblokir browser. Klik tombol Buka Halaman Otorisasi di bawah.');
@@ -834,8 +897,24 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
             )}
 
             {/* Hubungkan Akun Baru */}
-            <div className="pt-3 border-t border-white/10 space-y-3">
-              <p className={LABEL}>Sambungkan Akun Baru</p>
+            <div className="pt-4 border-t border-white/10 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className={LABEL}>Sambungkan Akun Baru (OAuth Resmi)</p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Beri label &amp; niche opsional, lalu pilih platform. Status otorisasi otomatis terdeteksi.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCredsPanel((prev) => !prev)}
+                  className={SECONDARY_BTN}
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>{showCredsPanel ? 'Tutup API Key' : 'Atur Kredensial API'}</span>
+                </button>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="connect-acc-label" className="text-[11px] font-semibold text-slate-300 block">
@@ -865,51 +944,157 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <Button
-                  type="button"
-                  onClick={() => void handleConnect('tiktok')}
-                  disabled={connectingPlatform !== null}
-                  className="min-h-[44px] w-full bg-violet-600 hover:bg-violet-500 text-xs font-bold text-white cursor-pointer gap-2"
-                >
-                  <Link2 className="h-4 w-4" aria-hidden="true" />
-                  <span>{connectingPlatform === 'tiktok' ? 'Menyiapkan TikTok...' : 'Hubungkan TikTok'}</span>
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => void handleConnect('youtube')}
-                  disabled={connectingPlatform !== null}
-                  className="min-h-[44px] w-full bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer gap-2"
-                >
-                  <Video className="h-4 w-4" aria-hidden="true" />
-                  <span>{connectingPlatform === 'youtube' ? 'Menyiapkan Google...' : 'Hubungkan YouTube Shorts'}</span>
-                </Button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* YouTube OAuth Card */}
+                <div className={`${WELL} flex flex-col justify-between gap-3`}>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                        <Video className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                        YouTube Shorts
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          config?.has_youtube_credentials
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                        }`}
+                      >
+                        {config?.has_youtube_credentials ? 'API SIAP' : 'PERLU API'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Langsung lewat localhost tanpa tunnel. Pastikan Redirect URI lokal terdaftar di Google Cloud Console.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() => void handleConnect('youtube')}
+                    disabled={connectingPlatform !== null}
+                    className={`min-h-[44px] w-full text-xs font-bold cursor-pointer gap-2 ${
+                      config?.has_youtube_credentials
+                        ? 'bg-violet-600 hover:bg-violet-500 text-white'
+                        : 'border border-amber-500/40 bg-amber-950/60 hover:bg-amber-900/70 text-amber-100'
+                    }`}
+                  >
+                    <Video className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {connectingPlatform === 'youtube'
+                        ? 'Menyiapkan Google...'
+                        : config?.has_youtube_credentials
+                          ? 'Login YouTube Shorts'
+                          : 'Atur Kredensial Google'}
+                    </span>
+                  </Button>
+                </div>
+
+                {/* TikTok OAuth Card */}
+                <div className={`${WELL} flex flex-col justify-between gap-3`}>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                        <Link2 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                        TikTok Draft
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          config?.has_tiktok_credentials
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                        }`}
+                      >
+                        {config?.has_tiktok_credentials ? 'API SIAP' : 'PERLU API'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Wajib callback HTTPS terdaftar di TikTok Developer Portal. Nyalakan Tunnel HTTPS jika belum punya domain tetap.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() => void handleConnect('tiktok')}
+                    disabled={connectingPlatform !== null}
+                    className={`min-h-[44px] w-full text-xs font-bold cursor-pointer gap-2 ${
+                      config?.has_tiktok_credentials
+                        ? 'bg-violet-600 hover:bg-violet-500 text-white'
+                        : 'border border-amber-500/40 bg-amber-950/60 hover:bg-amber-900/70 text-amber-100'
+                    }`}
+                  >
+                    <Link2 className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {connectingPlatform === 'tiktok'
+                        ? 'Menyiapkan TikTok...'
+                        : config?.has_tiktok_credentials
+                          ? 'Login TikTok OAuth'
+                          : 'Atur Kredensial TikTok'}
+                    </span>
+                  </Button>
+                </div>
               </div>
 
               {pendingAuth && (
-                <div className={`${WELL} border-cyan-500/40 space-y-2 text-xs`}>
-                  <p className="text-slate-200">
-                    Link otorisasi {pendingAuth.platform === 'youtube' ? 'Google / YouTube' : 'TikTok'} siap. Pastikan Redirect URI terdaftar di console developer:
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`${WELL} border-cyan-500/50 space-y-2.5 text-xs`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-white">
+                        Menunggu otorisasi {pendingAuth.platform === 'youtube' ? 'Google / YouTube' : 'TikTok'}...
+                      </p>
+                      <p className="text-slate-400">
+                        Status dicek otomatis setiap 2 detik. Pastikan Redirect URI ini terdaftar persis di console developer:
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAuth(null)}
+                      aria-label="Batalkan status menunggu OAuth"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <p className="rounded-lg bg-[#12121A] border border-white/10 px-2.5 py-2 font-mono text-[11px] text-cyan-300 break-all">
+                    {pendingAuth.redirectUri}
                   </p>
-                  <p className="font-mono text-[11px] text-cyan-300 break-all">{pendingAuth.redirectUri}</p>
-                  <a
-                    href={pendingAuth.authUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={SECONDARY_BTN}
-                  >
-                    <span>Buka Halaman Otorisasi</span>
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  </a>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={pendingAuth.authUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={SECONDARY_BTN}
+                    >
+                      <span>Buka Halaman Otorisasi</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText('pending-uri', pendingAuth.redirectUri, 'Redirect URI disalin.')
+                      }
+                      className={SECONDARY_BTN}
+                    >
+                      {copiedUrlKey === 'pending-uri' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Salin Redirect URI</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
               <div className={`${WELL} flex items-start gap-2.5 text-xs text-slate-300`}>
                 <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
                 <div>
-                  <p className="font-semibold text-white">Instagram Reels (Fallback QR Transfer)</p>
+                  <p className="font-semibold text-white">Instagram Reels via QR Transfer</p>
                   <p className="text-slate-400">
-                    Meta Graph API butuh akun Business + link Facebook Page + App Review. Untuk Reels, gunakan QR Transfer ke HP di panel Quick Publish sebelah kanan.
+                    Meta Graph API butuh akun Business, Facebook Page, dan App Review. Gunakan QR Transfer ke HP di panel Quick Publish sebelah kanan.
                   </p>
                 </div>
               </div>
@@ -917,141 +1102,202 @@ export const ProfileHubView: FC<ProfileHubViewProps> = ({
           </section>
 
           {/* Kredensial Developer & Cloudflared Tunnel */}
-          <details className={`${PANEL} group`}>
-            <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 text-sm font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 rounded-xl [&::-webkit-details-marker]:hidden">
-              <span>Kredensial Developer OAuth &amp; Tunnel HTTPS</span>
-              <span className="font-mono text-[11px] text-slate-400 group-open:hidden">Buka Pengaturan API</span>
-              <span className="hidden font-mono text-[11px] text-violet-300 group-open:inline">Tutup</span>
-            </summary>
+          <div ref={credsSectionRef} className={PANEL}>
+            <button
+              type="button"
+              onClick={() => setShowCredsPanel((prev) => !prev)}
+              aria-expanded={showCredsPanel}
+              className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl text-left text-sm font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            >
+              <span className="inline-flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                Kredensial Developer OAuth &amp; Tunnel HTTPS
+              </span>
+              <span className="font-mono text-[11px] text-violet-300">
+                {showCredsPanel ? 'Tutup' : 'Buka Pengaturan API'}
+              </span>
+            </button>
 
-            <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
-              <div className={`${WELL} space-y-3`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">TikTok Developer App</span>
-                  <span
-                    className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                      config?.has_tiktok_credentials
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/15 bg-white/5 text-slate-300'
-                    }`}
-                  >
-                    {config?.has_tiktok_credentials ? 'TERPASANG' : 'BELUM DISETEL'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    aria-label="TikTok Client Key"
-                    value={tiktokKey}
-                    onChange={(e) => setTiktokKey(e.target.value)}
-                    placeholder={config?.tiktok_client_key_masked || 'TikTok Client Key'}
-                    className={`${FIELD} font-mono`}
-                  />
-                  <input
-                    type="password"
-                    aria-label="TikTok Client Secret"
-                    value={tiktokSecret}
-                    onChange={(e) => setTiktokSecret(e.target.value)}
-                    placeholder={config?.tiktok_client_secret_masked || 'TikTok Client Secret'}
-                    className={`${FIELD} font-mono`}
-                  />
-                </div>
-                <input
-                  type="text"
-                  aria-label="TikTok Redirect URI"
-                  value={tiktokRedirect}
-                  onChange={(e) => setTiktokRedirect(e.target.value)}
-                  placeholder="TikTok Redirect URI (kosongkan = otomatis tunnel cloudflared)"
-                  className={`${FIELD} font-mono`}
-                />
-              </div>
-
-              <div className={`${WELL} space-y-3`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">YouTube Data API v3 (Google OAuth)</span>
-                  <span
-                    className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                      config?.has_youtube_credentials
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/15 bg-white/5 text-slate-300'
-                    }`}
-                  >
-                    {config?.has_youtube_credentials ? 'TERPASANG' : 'BELUM DISETEL'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    aria-label="YouTube Client ID"
-                    value={youtubeClientId}
-                    onChange={(e) => setYoutubeClientId(e.target.value)}
-                    placeholder={config?.youtube_client_id_masked || 'Google OAuth Client ID'}
-                    className={`${FIELD} font-mono`}
-                  />
-                  <input
-                    type="password"
-                    aria-label="YouTube Client Secret"
-                    value={youtubeClientSecret}
-                    onChange={(e) => setYoutubeClientSecret(e.target.value)}
-                    placeholder={config?.youtube_client_secret_masked || 'Google OAuth Client Secret'}
-                    className={`${FIELD} font-mono`}
-                  />
-                </div>
-                <input
-                  type="text"
-                  aria-label="YouTube Redirect URI"
-                  value={youtubeRedirect}
-                  onChange={(e) => setYoutubeRedirect(e.target.value)}
-                  placeholder={`Kosongkan = ${defaultYoutubeCallbackUrl}`}
-                  className={`${FIELD} font-mono`}
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="font-mono break-all">Callback lokal: {defaultYoutubeCallbackUrl}</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyText('yt-cb', defaultYoutubeCallbackUrl, 'Callback URL YouTube disalin.')}
-                    className={SECONDARY_BTN}
-                  >
-                    {copiedUrlKey === 'yt-cb' ? <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                    <span>Salin Callback</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className={`${WELL} flex flex-wrap items-center justify-between gap-3`}>
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-white">
-                    <Globe className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-                    <span>Cloudflare Tunnel (untuk OAuth TikTok &amp; QR HP)</span>
+            {showCredsPanel && (
+              <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
+                <div className={`${WELL} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">1. YouTube Data API v3 (Google OAuth)</span>
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                        config?.has_youtube_credentials
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/15 bg-white/5 text-slate-300'
+                      }`}
+                    >
+                      {config?.has_youtube_credentials ? 'TERPASANG' : 'BELUM DISETEL'}
+                    </span>
                   </div>
-                  <p className="font-mono text-[11px] text-slate-400 break-all">
-                    {tunnel?.running && tunnelCallbackUrl ? tunnelCallbackUrl : 'Tunnel nonaktif'}
-                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="yt-client-id" className="text-[11px] font-medium text-slate-300 block">
+                        Google Client ID
+                      </label>
+                      <input
+                        id="yt-client-id"
+                        type="text"
+                        value={youtubeClientId}
+                        onChange={(e) => setYoutubeClientId(e.target.value)}
+                        placeholder={config?.youtube_client_id_masked || 'xxxx.apps.googleusercontent.com'}
+                        className={`${FIELD} font-mono`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="yt-client-secret" className="text-[11px] font-medium text-slate-300 block">
+                        Google Client Secret
+                      </label>
+                      <input
+                        id="yt-client-secret"
+                        type="password"
+                        value={youtubeClientSecret}
+                        onChange={(e) => setYoutubeClientSecret(e.target.value)}
+                        placeholder={config?.youtube_client_secret_masked || 'GOCSPX-...'}
+                        className={`${FIELD} font-mono`}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="yt-redirect-uri" className="text-[11px] font-medium text-slate-300 block">
+                      Redirect URI (Opsional, kosongkan untuk default lokal)
+                    </label>
+                    <input
+                      id="yt-redirect-uri"
+                      type="text"
+                      value={youtubeRedirect}
+                      onChange={(e) => setYoutubeRedirect(e.target.value)}
+                      placeholder={defaultYoutubeCallbackUrl}
+                      className={`${FIELD} font-mono`}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span className="font-mono break-all">Callback standar: {defaultYoutubeCallbackUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyText('yt-cb', defaultYoutubeCallbackUrl, 'Callback URL YouTube disalin.')}
+                      className={SECONDARY_BTN}
+                    >
+                      {copiedUrlKey === 'yt-cb' ? <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                      <span>Salin Callback</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleTunnel()}
-                  disabled={isTogglingTunnel || (tunnel !== null && !tunnel.binary_available)}
-                  className={SECONDARY_BTN}
-                >
-                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isTogglingTunnel ? 'Memproses...' : tunnel?.running ? 'Matikan Tunnel' : 'Nyalakan Tunnel'}</span>
-                </button>
-              </div>
 
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  onClick={() => void handleSaveCredentials()}
-                  disabled={isSavingCreds}
-                  className="min-h-[44px] bg-violet-600 hover:bg-violet-500 text-xs font-bold cursor-pointer gap-2"
-                >
-                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isSavingCreds ? 'Menyimpan...' : 'Simpan Kredensial OAuth'}</span>
-                </Button>
+                <div className={`${WELL} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">2. TikTok Developer App</span>
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                        config?.has_tiktok_credentials
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/15 bg-white/5 text-slate-300'
+                      }`}
+                    >
+                      {config?.has_tiktok_credentials ? 'TERPASANG' : 'BELUM DISETEL'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="tt-client-key" className="text-[11px] font-medium text-slate-300 block">
+                        TikTok Client Key
+                      </label>
+                      <input
+                        id="tt-client-key"
+                        type="text"
+                        value={tiktokKey}
+                        onChange={(e) => setTiktokKey(e.target.value)}
+                        placeholder={config?.tiktok_client_key_masked || 'Client Key'}
+                        className={`${FIELD} font-mono`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="tt-client-secret" className="text-[11px] font-medium text-slate-300 block">
+                        TikTok Client Secret
+                      </label>
+                      <input
+                        id="tt-client-secret"
+                        type="password"
+                        value={tiktokSecret}
+                        onChange={(e) => setTiktokSecret(e.target.value)}
+                        placeholder={config?.tiktok_client_secret_masked || 'Client Secret'}
+                        className={`${FIELD} font-mono`}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="tt-redirect-uri" className="text-[11px] font-medium text-slate-300 block">
+                      Redirect URI HTTPS (Kosongkan untuk pakai Tunnel di bawah)
+                    </label>
+                    <input
+                      id="tt-redirect-uri"
+                      type="text"
+                      value={tiktokRedirect}
+                      onChange={(e) => setTiktokRedirect(e.target.value)}
+                      placeholder="https://domain-kamu.com/api/social/tiktok/callback"
+                      className={`${FIELD} font-mono`}
+                    />
+                  </div>
+                </div>
+
+                <div className={`${WELL} space-y-2.5`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 text-xs font-bold text-white">
+                        <Globe className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                        <span>Cloudflare Tunnel HTTPS (TikTok OAuth &amp; QR HP)</span>
+                      </div>
+                      <p className="font-mono text-[11px] text-slate-400 break-all">
+                        {tunnel?.running && tunnelCallbackUrl ? tunnelCallbackUrl : 'Tunnel nonaktif'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {tunnel?.running && tunnelCallbackUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText('tt-tunnel-cb', tunnelCallbackUrl, 'Callback Tunnel TikTok disalin.')
+                          }
+                          className={SECONDARY_BTN}
+                        >
+                          {copiedUrlKey === 'tt-tunnel-cb' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>Salin Callback</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleTunnel()}
+                        disabled={isTogglingTunnel || (tunnel !== null && !tunnel.binary_available)}
+                        className={SECONDARY_BTN}
+                      >
+                        <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{isTogglingTunnel ? 'Memproses...' : tunnel?.running ? 'Matikan Tunnel' : 'Nyalakan Tunnel'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    onClick={() => void handleSaveCredentials()}
+                    disabled={isSavingCreds}
+                    className="min-h-[44px] bg-violet-600 hover:bg-violet-500 text-xs font-bold cursor-pointer gap-2"
+                  >
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isSavingCreds ? 'Menyimpan...' : 'Simpan Kredensial OAuth'}</span>
+                  </Button>
+                </div>
               </div>
-            </div>
-          </details>
+            )}
+          </div>
         </div>
 
         {/* Kolom Kanan: Campaign Niche Matcher + Quick Publish Hub */}

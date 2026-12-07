@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import requests
 import segno
@@ -69,11 +69,13 @@ def generate_google_pkce_pair(length: int = 64) -> Tuple[str, str]:
 
 
 class OAuthStateStore:
-    """One-time, TTL-scoped PKCE state store for social OAuth callbacks."""
+    """One-time, TTL-scoped PKCE state store persisted in SQLite for OAuth callbacks & polling."""
 
-    def __init__(self, ttl_seconds: int = 600):
+    def __init__(self, ttl_seconds: int = 600, persist: bool = True, db_path: Optional[Path | str] = None):
         self._lock = threading.RLock()
         self._ttl_seconds = ttl_seconds
+        self._persist = persist
+        self._db_path = db_path
         self._items: Dict[str, Dict[str, Any]] = {}
 
     def _prune_locked(self) -> None:
@@ -92,14 +94,29 @@ class OAuthStateStore:
     ) -> str:
         state = secrets.token_urlsafe(24)
         now = time.time()
+        norm_platform = str(platform or "tiktok").strip().lower()
+        if self._persist:
+            clipper_store.create_oauth_state(
+                state=state,
+                platform=norm_platform,
+                redirect_uri=redirect_uri,
+                code_verifier=code_verifier,
+                label=label,
+                niche=niche,
+                ttl_seconds=self._ttl_seconds,
+                db_path=self._db_path,
+            )
         with self._lock:
             self._prune_locked()
             self._items[state] = {
-                "platform": str(platform or "tiktok").strip().lower(),
+                "platform": norm_platform,
                 "redirect_uri": redirect_uri,
                 "code_verifier": code_verifier,
                 "label": label.strip(),
                 "niche": niche.strip(),
+                "status": "pending",
+                "account_id": None,
+                "error": None,
                 "created_at": now,
                 "expires_at": now + self._ttl_seconds,
             }
@@ -108,12 +125,70 @@ class OAuthStateStore:
     def consume(self, state: str) -> Optional[Dict[str, Any]]:
         if not state:
             return None
+        if self._persist:
+            entry = clipper_store.consume_oauth_state(state, db_path=self._db_path)
+            with self._lock:
+                self._items.pop(state, None)
+            return entry
         with self._lock:
             self._prune_locked()
             entry = self._items.pop(state, None)
             if not entry or entry["expires_at"] <= time.time():
                 return None
             return entry
+
+    def mark_result(
+        self,
+        state: str,
+        ok: bool,
+        account_id: Optional[str] = None,
+        error_message: str = "",
+    ) -> None:
+        if not state:
+            return
+        if self._persist:
+            clipper_store.finish_oauth_state(
+                state=state,
+                ok=ok,
+                account_id=account_id,
+                error_message=error_message,
+                db_path=self._db_path,
+            )
+        with self._lock:
+            entry = self._items.get(state)
+            if entry:
+                entry["status"] = "completed" if ok else "failed"
+                entry["account_id"] = account_id
+                entry["error"] = error_message or None
+                entry["expires_at"] = max(entry["expires_at"], time.time() + 180.0)
+
+    def get_status(
+        self,
+        state: str,
+        account_db_path: Optional[Path | str] = None,
+    ) -> Dict[str, Any]:
+        if self._persist:
+            return clipper_store.get_oauth_state_status(
+                state=state,
+                account_db_path=account_db_path,
+                state_db_path=self._db_path,
+            )
+        with self._lock:
+            self._prune_locked()
+            entry = self._items.get(state)
+            if not entry:
+                return {"state": state, "platform": "", "status": "expired", "account": None, "error": "Sesi otorisasi kadaluarsa."}
+            return {
+                "state": state,
+                "platform": entry.get("platform", ""),
+                "status": entry.get("status", "pending"),
+                "account": None,
+                "error": entry.get("error"),
+            }
+
+
+def get_oauth_status(state: str, db_path: Optional[Path | str] = None) -> Dict[str, Any]:
+    return oauth_state_store.get_status(state, account_db_path=db_path)
 
 
 class ShareTokenStore:
@@ -353,70 +428,79 @@ def complete_tiktok_oauth(
 ) -> Dict[str, Any]:
     if error:
         desc = f": {error_description}" if error_description else ""
-        raise ValueError(f"Otorisasi TikTok ditolak ({error}{desc}).")
+        msg = f"Otorisasi TikTok ditolak ({error}{desc})."
+        oauth_state_store.mark_result(state, ok=False, error_message=msg)
+        raise ValueError(msg)
     if not code or not state:
-        raise ValueError("Parameter OAuth 'code' dan 'state' wajib ada.")
+        msg = "Parameter OAuth 'code' dan 'state' wajib ada."
+        oauth_state_store.mark_result(state, ok=False, error_message=msg)
+        raise ValueError(msg)
 
     pending = oauth_state_store.consume(state)
     if not pending or pending.get("platform", "tiktok") != "tiktok":
-        raise ValueError("State OAuth tidak valid atau sudah kadaluarsa. Ulangi koneksi dari Pengaturan.")
+        raise ValueError("State OAuth tidak valid atau sudah kadaluarsa. Ulangi koneksi dari Profil.")
 
-    client_key, client_secret = _require_tiktok_credentials()
-    resp = http_client.post(
-        TIKTOK_TOKEN_URL,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        data={
-            "client_key": client_key,
-            "client_secret": client_secret,
-            "code": code,
-            "grant_type": "authorization_code",
-            "redirect_uri": pending["redirect_uri"],
-            "code_verifier": pending["code_verifier"],
-        },
-        timeout=25,
-    )
     try:
-        payload = resp.json()
+        client_key, client_secret = _require_tiktok_credentials()
+        resp = http_client.post(
+            TIKTOK_TOKEN_URL,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data={
+                "client_key": client_key,
+                "client_secret": client_secret,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": pending["redirect_uri"],
+                "code_verifier": pending["code_verifier"],
+            },
+            timeout=25,
+        )
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise RuntimeError(f"Respons token TikTok bukan JSON valid (HTTP {resp.status_code}).") from exc
+
+        api_err = _extract_tiktok_error(payload, "Gagal menukar authorization code menjadi token.")
+        if resp.status_code >= 400 or api_err:
+            raise RuntimeError(api_err or f"Gagal menukar token TikTok (HTTP {resp.status_code}).")
+
+        token_data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        access_token = str(token_data.get("access_token") or "").strip()
+        refresh_token = str(token_data.get("refresh_token") or "").strip()
+        open_id = str(token_data.get("open_id") or "").strip()
+        if not access_token or not open_id:
+            raise RuntimeError("TikTok tidak mengembalikan access_token atau open_id.")
+
+        profile = _fetch_tiktok_profile(access_token, http_client=http_client)
+        username = profile.get("username") or profile.get("display_name") or open_id[:12]
+        label = pending.get("label") or profile.get("display_name") or (f"@{username}" if not username.startswith("@") else username)
+
+        saved = clipper_store.upsert_social_account(
+            {
+                "platform": "tiktok",
+                "label": label,
+                "niche": pending.get("niche", ""),
+                "external_user_id": open_id,
+                "username": username,
+                "avatar_url": profile.get("avatar_url", ""),
+                "followers_count": profile.get("followers_count", 0),
+                "likes_count": profile.get("likes_count", 0),
+                "video_count": profile.get("video_count", 0),
+                "profile_synced_at": datetime.now(timezone.utc).isoformat() if profile else None,
+                "scopes": str(token_data.get("scope") or getattr(cfg, "TIKTOK_SCOPES", "") or "").strip(),
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "token_expires_at": _expires_iso(token_data.get("expires_in"), 86400),
+                "refresh_expires_at": _expires_iso(token_data.get("refresh_expires_in"), 365 * 86400),
+            },
+            include_tokens=False,
+            db_path=db_path,
+        )
+        oauth_state_store.mark_result(state, ok=True, account_id=str(saved.get("id") or ""))
+        return saved
     except Exception as exc:
-        raise RuntimeError(f"Respons token TikTok bukan JSON valid (HTTP {resp.status_code}).") from exc
-
-    api_err = _extract_tiktok_error(payload, "Gagal menukar authorization code menjadi token.")
-    if resp.status_code >= 400 or api_err:
-        raise RuntimeError(api_err or f"Gagal menukar token TikTok (HTTP {resp.status_code}).")
-
-    token_data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    access_token = str(token_data.get("access_token") or "").strip()
-    refresh_token = str(token_data.get("refresh_token") or "").strip()
-    open_id = str(token_data.get("open_id") or "").strip()
-    if not access_token or not open_id:
-        raise RuntimeError("TikTok tidak mengembalikan access_token atau open_id.")
-
-    profile = _fetch_tiktok_profile(access_token, http_client=http_client)
-    username = profile.get("username") or profile.get("display_name") or open_id[:12]
-    label = pending.get("label") or profile.get("display_name") or (f"@{username}" if not username.startswith("@") else username)
-
-    saved = clipper_store.upsert_social_account(
-        {
-            "platform": "tiktok",
-            "label": label,
-            "niche": pending.get("niche", ""),
-            "external_user_id": open_id,
-            "username": username,
-            "avatar_url": profile.get("avatar_url", ""),
-            "followers_count": profile.get("followers_count", 0),
-            "likes_count": profile.get("likes_count", 0),
-            "video_count": profile.get("video_count", 0),
-            "profile_synced_at": datetime.now(timezone.utc).isoformat() if profile else None,
-            "scopes": str(token_data.get("scope") or getattr(cfg, "TIKTOK_SCOPES", "") or "").strip(),
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_expires_at": _expires_iso(token_data.get("expires_in"), 86400),
-            "refresh_expires_at": _expires_iso(token_data.get("refresh_expires_in"), 365 * 86400),
-        },
-        include_tokens=False,
-        db_path=db_path,
-    )
-    return saved
+        oauth_state_store.mark_result(state, ok=False, error_message=str(exc))
+        raise
 
 
 def refresh_tiktok_token(
@@ -701,6 +785,19 @@ def _fetch_youtube_channel(access_token: str, http_client: Any = requests) -> Di
     }
 
 
+def _canonical_youtube_local_base(local_base_url: Optional[str]) -> str:
+    port = int(getattr(cfg, "PORT", 5001))
+    canonical = f"http://127.0.0.1:{port}"
+    raw = str(local_base_url or "").strip().rstrip("/")
+    if not raw:
+        return canonical
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return canonical
+    return raw
+
+
 def start_youtube_oauth(
     redirect_uri: Optional[str] = None,
     label: str = "",
@@ -710,7 +807,7 @@ def start_youtube_oauth(
     client_id, _ = _require_youtube_credentials()
     resolved_redirect = str(redirect_uri or getattr(cfg, "YOUTUBE_REDIRECT_URI", "") or "").strip()
     if not resolved_redirect:
-        base = (local_base_url or f"http://127.0.0.1:{int(getattr(cfg, 'PORT', 5001))}").rstrip("/")
+        base = _canonical_youtube_local_base(local_base_url)
         resolved_redirect = f"{base}/api/social/youtube/callback"
 
     verifier, challenge = generate_google_pkce_pair()
@@ -760,68 +857,78 @@ def complete_youtube_oauth(
 ) -> Dict[str, Any]:
     if error:
         desc = f": {error_description}" if error_description else ""
-        raise ValueError(f"Otorisasi YouTube ditolak ({error}{desc}).")
+        msg = f"Otorisasi YouTube ditolak ({error}{desc})."
+        oauth_state_store.mark_result(state, ok=False, error_message=msg)
+        raise ValueError(msg)
     if not code or not state:
-        raise ValueError("Parameter OAuth 'code' dan 'state' wajib ada.")
+        msg = "Parameter OAuth 'code' dan 'state' wajib ada."
+        oauth_state_store.mark_result(state, ok=False, error_message=msg)
+        raise ValueError(msg)
 
     pending = oauth_state_store.consume(state)
     if not pending or pending.get("platform") != "youtube":
         raise ValueError("State OAuth YouTube tidak valid atau sudah kadaluarsa. Ulangi koneksi dari Profil.")
 
-    client_id, client_secret = _require_youtube_credentials()
-    resp = http_client.post(
-        YOUTUBE_TOKEN_URL,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "code": code,
-            "grant_type": "authorization_code",
-            "redirect_uri": pending["redirect_uri"],
-            "code_verifier": pending["code_verifier"],
-        },
-        timeout=25,
-    )
     try:
-        payload = resp.json()
+        client_id, client_secret = _require_youtube_credentials()
+        resp = http_client.post(
+            YOUTUBE_TOKEN_URL,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": pending["redirect_uri"],
+                "code_verifier": pending["code_verifier"],
+            },
+            timeout=25,
+        )
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise RuntimeError(f"Respons token Google bukan JSON valid (HTTP {resp.status_code}).") from exc
+
+        api_err = _extract_google_error(payload, "Gagal menukar authorization code Google menjadi token.")
+        if resp.status_code >= 400 or api_err:
+            raise RuntimeError(api_err or f"Gagal menukar token Google (HTTP {resp.status_code}).")
+
+        access_token = str(payload.get("access_token") or "").strip()
+        refresh_token = str(payload.get("refresh_token") or "").strip()
+        if not access_token:
+            raise RuntimeError("Google tidak mengembalikan access_token.")
+
+        channel = _fetch_youtube_channel(access_token, http_client=http_client)
+        channel_id = channel["channel_id"]
+        if not channel_id:
+            raise RuntimeError("Channel ID YouTube tidak ditemukan pada respons Google.")
+
+        label = pending.get("label") or channel.get("title") or channel.get("username") or "YouTube Channel"
+        saved = clipper_store.upsert_social_account(
+            {
+                "platform": "youtube",
+                "label": label,
+                "niche": pending.get("niche", ""),
+                "external_user_id": channel_id,
+                "username": channel.get("username") or label,
+                "avatar_url": channel.get("avatar_url", ""),
+                "followers_count": channel.get("followers_count", 0),
+                "video_count": channel.get("video_count", 0),
+                "likes_count": 0,
+                "profile_synced_at": datetime.now(timezone.utc).isoformat(),
+                "scopes": str(payload.get("scope") or getattr(cfg, "YOUTUBE_SCOPES", "") or "").strip(),
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "token_expires_at": _expires_iso(payload.get("expires_in"), 3600),
+            },
+            include_tokens=False,
+            db_path=db_path,
+        )
+        oauth_state_store.mark_result(state, ok=True, account_id=str(saved.get("id") or ""))
+        return saved
     except Exception as exc:
-        raise RuntimeError(f"Respons token Google bukan JSON valid (HTTP {resp.status_code}).") from exc
-
-    api_err = _extract_google_error(payload, "Gagal menukar authorization code Google menjadi token.")
-    if resp.status_code >= 400 or api_err:
-        raise RuntimeError(api_err or f"Gagal menukar token Google (HTTP {resp.status_code}).")
-
-    access_token = str(payload.get("access_token") or "").strip()
-    refresh_token = str(payload.get("refresh_token") or "").strip()
-    if not access_token:
-        raise RuntimeError("Google tidak mengembalikan access_token.")
-
-    channel = _fetch_youtube_channel(access_token, http_client=http_client)
-    channel_id = channel["channel_id"]
-    if not channel_id:
-        raise RuntimeError("Channel ID YouTube tidak ditemukan pada respons Google.")
-
-    label = pending.get("label") or channel.get("title") or channel.get("username") or "YouTube Channel"
-    return clipper_store.upsert_social_account(
-        {
-            "platform": "youtube",
-            "label": label,
-            "niche": pending.get("niche", ""),
-            "external_user_id": channel_id,
-            "username": channel.get("username") or label,
-            "avatar_url": channel.get("avatar_url", ""),
-            "followers_count": channel.get("followers_count", 0),
-            "video_count": channel.get("video_count", 0),
-            "likes_count": 0,
-            "profile_synced_at": datetime.now(timezone.utc).isoformat(),
-            "scopes": str(payload.get("scope") or getattr(cfg, "YOUTUBE_SCOPES", "") or "").strip(),
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_expires_at": _expires_iso(payload.get("expires_in"), 3600),
-        },
-        include_tokens=False,
-        db_path=db_path,
-    )
+        oauth_state_store.mark_result(state, ok=False, error_message=str(exc))
+        raise
 
 
 def refresh_youtube_token(

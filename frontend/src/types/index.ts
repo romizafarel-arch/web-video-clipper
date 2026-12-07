@@ -714,10 +714,25 @@ export type CampaignSyncStatusCode =
   | 'empty'
   | 'error';
 
+export type SyncSessionState = 'connected' | 'needs_login' | 'unverified';
+
 export interface CampaignSyncPlatformInfo {
   id: SyncPlatformId;
   label: string;
   default_url: string;
+  session_state?: SyncSessionState;
+  last_login_at?: string | null;
+  last_sync_at?: string | null;
+  last_synced_count?: number;
+}
+
+export interface CampaignSyncProgress {
+  active: boolean;
+  platform: SyncPlatformId | null;
+  stage: 'idle' | 'opening_browser' | 'reading_list' | 'enriching_details' | 'saving' | string;
+  detail_current: number;
+  detail_total: number;
+  message: string;
 }
 
 export interface CampaignSyncStatusResponse {
@@ -727,6 +742,7 @@ export interface CampaignSyncStatusResponse {
   login_browser_open: boolean;
   login_platform: SyncPlatformId | null;
   last_login_error: string | null;
+  sync_progress?: CampaignSyncProgress;
   platforms: CampaignSyncPlatformInfo[];
   install_hint: string;
 }
@@ -886,6 +902,14 @@ export interface SocialAccount {
   token_status: SocialTokenStatus;
   created_at: string;
   updated_at: string;
+}
+
+export interface OAuthPollStatusResponse {
+  state: string;
+  platform: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'expired';
+  account: SocialAccount | null;
+  error: string | null;
 }
 
 export interface TunnelStatus {
