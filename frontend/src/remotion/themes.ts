@@ -1,85 +1,11 @@
-import { loadFont as loadInstrumentSerif } from '@remotion/google-fonts/InstrumentSerif';
 import { loadFont as loadMontserrat } from '@remotion/google-fonts/Montserrat';
 import { loadFont as loadSora } from '@remotion/google-fonts/Sora';
 import { loadFont as loadSpaceMono } from '@remotion/google-fonts/SpaceMono';
-import type { HybridThemeId, MotionThemeId } from './types';
+import type { HybridThemeId } from './types';
 
 const sora = loadSora('normal', { weights: ['500', '700', '800'], subsets: ['latin'] });
 const montserrat = loadMontserrat('normal', { weights: ['700', '800', '900'], subsets: ['latin'] });
-const instrumentSerifItalic = loadInstrumentSerif('italic', { weights: ['400'], subsets: ['latin'] });
 const spaceMono = loadSpaceMono('normal', { weights: ['700'], subsets: ['latin'] });
-
-export interface MotionThemePalette {
-  id: MotionThemeId;
-  label: string;
-  displayFont: string;
-  bodyFont: string;
-  serifItalicFont: string;
-  monoFont: string;
-  inkPrimary: string;
-  inkMuted: string;
-  inkDark: string;
-  accent: string;
-  danger: string;
-  tapeBg: string;
-  tapeBorder: string;
-}
-
-export const MOTION_THEMES: Record<MotionThemeId, MotionThemePalette> = {
-  editorial_vox: {
-    id: 'editorial_vox',
-    label: 'Editorial Vox',
-    displayFont: montserrat.fontFamily,
-    bodyFont: sora.fontFamily,
-    serifItalicFont: instrumentSerifItalic.fontFamily,
-    monoFont: spaceMono.fontFamily,
-    inkPrimary: '#FFFFFF',
-    inkMuted: 'rgba(241, 245, 249, 0.78)',
-    inkDark: '#09090E',
-    accent: '#FACC15',
-    danger: '#F43F5E',
-    tapeBg: '#FDE68A',
-    tapeBorder: '#D97706',
-  },
-  kinetic_noir: {
-    id: 'kinetic_noir',
-    label: 'Kinetic Noir',
-    displayFont: sora.fontFamily,
-    bodyFont: sora.fontFamily,
-    serifItalicFont: instrumentSerifItalic.fontFamily,
-    monoFont: spaceMono.fontFamily,
-    inkPrimary: '#F8FAFC',
-    inkMuted: 'rgba(203, 213, 225, 0.76)',
-    inkDark: '#06060A',
-    accent: '#22D3EE',
-    danger: '#FB7185',
-    tapeBg: '#E2E8F0',
-    tapeBorder: '#64748B',
-  },
-  creator_clean: {
-    id: 'creator_clean',
-    label: 'Creator Clean',
-    displayFont: montserrat.fontFamily,
-    bodyFont: sora.fontFamily,
-    serifItalicFont: instrumentSerifItalic.fontFamily,
-    monoFont: spaceMono.fontFamily,
-    inkPrimary: '#FFFBEB',
-    inkMuted: 'rgba(254, 243, 199, 0.76)',
-    inkDark: '#0B0F0D',
-    accent: '#34D399',
-    danger: '#F43F5E',
-    tapeBg: '#FEF08A',
-    tapeBorder: '#CA8A04',
-  },
-};
-
-export function getMotionTheme(themeId: MotionThemeId, accentOverride?: string): MotionThemePalette {
-  const base = MOTION_THEMES[themeId] ?? MOTION_THEMES.editorial_vox;
-  if (accentOverride && /^#[0-9a-fA-F]{6}$/.test(accentOverride)) {
-    return { ...base, accent: accentOverride };
-  }
-  return base;
-}
 
 export interface HybridThemePalette {
   id: HybridThemeId;

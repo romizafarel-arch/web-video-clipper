@@ -4832,6 +4832,7 @@ def api_motion_render():
                 str(_MOTION_RENDER_SCRIPT),
                 "--props", str(render_props_file),
                 "--out", str(staged_mp4),
+                "--quality", quality,
                 "--scale", str(scale),
             ]
             proc = subprocess.Popen(

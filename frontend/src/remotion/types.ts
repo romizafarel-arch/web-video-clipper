@@ -1,88 +1,10 @@
-export type MotionThemeId = 'editorial_vox' | 'kinetic_noir' | 'creator_clean';
 export type HybridThemeId =
   | 'slate_crimson'
   | 'olive_finance'
   | 'midnight_tech'
   | 'warm_editorial'
   | 'monochrome_bold';
-export type BeatMode = 'flow' | 'climax';
-export type WordRole = 'normal' | 'hero' | 'serif_italic' | 'muted';
 export type AspectRatioId = '9:16' | '1:1' | '16:9';
-
-export type WordFxIcon =
-  | 'alert'
-  | 'flame'
-  | 'check'
-  | 'cross'
-  | 'arrow_up'
-  | 'arrow_down'
-  | 'bolt'
-  | 'heart';
-
-export type WordFxType =
-  | 'none'
-  | 'highlight_swipe'
-  | 'tape_strip'
-  | 'strikethrough'
-  | 'underline_draw'
-  | 'inline_icon'
-  | 'inline_stat'
-  | 'inline_image';
-
-export interface WordFx {
-  type: WordFxType;
-  color?: string;
-  icon?: WordFxIcon;
-  statValue?: string;
-  imageUrl?: string;
-}
-
-export interface KineticWord {
-  text: string;
-  startMs: number;
-  endMs: number;
-  role: WordRole;
-  fx?: WordFx;
-  lineBreakBefore?: boolean;
-}
-
-export interface DepthBackdropCue {
-  text: string;
-  subtext?: string;
-  color?: string;
-  style?: 'giant_stack' | 'ghost_outline' | 'pulse_rings' | 'torn_paper';
-  yPercent?: number; // vertical anchor behind speaker's head/shoulders (default 30)
-}
-
-export interface KineticBeat {
-  id: string;
-  startMs: number;
-  endMs: number;
-  mode: BeatMode;
-  zoomScale?: number;
-  shake?: number;
-  cameraTiltDeg?: number; // subtle 3D camera yaw/tilt (-4..4)
-  lightLeakColor?: string;
-  climaxGraphic?: 'none' | 'bandage_collage' | 'heartbeat_spike';
-  depthBackdrop?: DepthBackdropCue;
-  words: KineticWord[];
-}
-
-export type MotionTimelineSpec = {
-  version: 1;
-  videoSrc: string;
-  foregroundMaskVideoSrc?: string; // VP9 alpha WebM cutout of speaker for true text-behind-person
-  aspectRatio: AspectRatioId;
-  fps: number;
-  durationInFrames: number;
-  theme: MotionThemeId;
-  accentColor: string;
-  showProgressBar: boolean;
-  showAudioWave?: boolean;
-  filmGrain?: boolean;
-  audioEnergy?: number[]; // Per-frame normalized 0..1 RMS envelope from FFmpeg+NumPy
-  beats: KineticBeat[];
-};
 
 export function resolveCanvasSize(
   aspectRatio: AspectRatioId,

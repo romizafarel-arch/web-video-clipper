@@ -199,16 +199,6 @@ async function prepareInputProps(rawProps) {
   if (props.sfxPopSrc) {
     props.sfxPopSrc = registerLocalFile(props.sfxPopSrc);
   }
-  if (Array.isArray(props.beats)) {
-    for (const beat of props.beats) {
-      if (!Array.isArray(beat.words)) continue;
-      for (const word of beat.words) {
-        if (word.fx && word.fx.imageUrl) {
-          word.fx.imageUrl = registerLocalFile(word.fx.imageUrl);
-        }
-      }
-    }
-  }
 
   if (fileMap.size > 0) {
     serverHandle = await startLocalMediaServer(fileMap);
@@ -226,16 +216,6 @@ async function prepareInputProps(rawProps) {
     }
     if (props.sfxPopSrc) {
       props.sfxPopSrc = rewrite(props.sfxPopSrc);
-    }
-    if (Array.isArray(props.beats)) {
-      for (const beat of props.beats) {
-        if (!Array.isArray(beat.words)) continue;
-        for (const word of beat.words) {
-          if (word.fx && word.fx.imageUrl) {
-            word.fx.imageUrl = rewrite(word.fx.imageUrl);
-          }
-        }
-      }
     }
   }
 
@@ -263,9 +243,14 @@ async function main() {
     process.exit(2);
   }
 
-  const rawProps = JSON.parse(fs.readFileSync(path.resolve(args.props), 'utf8'));
-  const scale = args.scale ? Number(args.scale) : 1;
+  const rawProps = JSON.parse(
+    fs.readFileSync(path.resolve(args.props), 'utf8').replace(/^\uFEFF/, '')
+  );
+  const quality = args.quality === 'final' ? 'final' : 'fast';
+  const scale = args.scale ? Number(args.scale) : quality === 'fast' ? 2 / 3 : 1;
   const concurrency = args.concurrency ? Number(args.concurrency) : undefined;
+  const glMode = args.gl || (process.platform === 'win32' ? 'angle' : undefined);
+  const chromiumOptions = glMode ? { gl: glMode } : undefined;
   const framesArg = args.frames ? args.frames.split(',').map((n) => parseInt(n.trim(), 10)).filter((n) => Number.isFinite(n)) : null;
 
   const { props, serverHandle } = await prepareInputProps(rawProps);
@@ -275,18 +260,16 @@ async function main() {
   process.on('SIGTERM', handleStop);
 
   try {
+    const t0 = Date.now();
     const serveUrl = await getCachedBundle();
     const browserExecutable = resolveBrowserExecutable();
-    const compositionId =
-      args.composition ||
-      (props.version === 2 || Array.isArray(props.scenes)
-        ? 'HybridMotionClip'
-        : 'KineticMotionClip');
+    const compositionId = args.composition || 'HybridMotionClip';
     const composition = await selectComposition({
       serveUrl,
       id: compositionId,
       inputProps: props,
       browserExecutable,
+      chromiumOptions,
     });
     const safeScale = resolveEvenScale(composition.width, composition.height, scale);
 
@@ -305,6 +288,7 @@ async function main() {
           scale: safeScale,
           inputProps: props,
           browserExecutable,
+          chromiumOptions,
         });
         console.log(`STILL_DONE ${frame} ${outPath}`);
       }
@@ -319,14 +303,16 @@ async function main() {
       composition,
       serveUrl,
       codec: 'h264',
-      crf: 20,
+      crf: quality === 'fast' ? 22 : 19,
+      x264Preset: quality === 'fast' ? 'veryfast' : 'fast',
       imageFormat: 'jpeg',
-      jpegQuality: 85,
+      jpegQuality: quality === 'fast' ? 80 : 90,
       scale: safeScale,
       concurrency,
       outputLocation: outPath,
       inputProps: props,
       browserExecutable,
+      chromiumOptions,
       cancelSignal,
       onProgress: ({ renderedFrames, progress }) => {
         const pct = Math.round(progress * 100);
@@ -336,7 +322,8 @@ async function main() {
         }
       },
     });
-    console.log(`RENDER_DONE ${outPath}`);
+    const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
+    console.log(`RENDER_DONE ${outPath} (${elapsedSec}s)`);
   } finally {
     process.off('SIGINT', handleStop);
     process.off('SIGTERM', handleStop);

@@ -49,6 +49,29 @@ function mergeExplainerBackdropSpans(
   return spans.map((s) => ({ from: s.from, durationInFrames: s.end - s.from }));
 }
 
+function mergeTalkingHeadSpans(
+  scenes: HybridScene[],
+  fps: number,
+  totalFrames: number
+): { from: number; durationInFrames: number }[] {
+  const spans: { from: number; end: number }[] = [];
+  for (const scene of scenes) {
+    if (scene.kind !== 'talking_head') continue;
+    const from = msToFrame(scene.startMs, fps);
+    const end = Math.min(totalFrames, Math.max(from + 1, msToFrame(scene.endMs, fps)));
+    const prev = spans[spans.length - 1];
+    if (prev && from - prev.end <= 2) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      spans.push({ from, end });
+    }
+  }
+  if (spans.length === 0 && totalFrames > 0) {
+    return [{ from: 0, durationInFrames: totalFrames }];
+  }
+  return spans.map((s) => ({ from: s.from, durationInFrames: Math.max(1, s.end - s.from) }));
+}
+
 const BehindHeadTitle: React.FC<{
   cue: BehindHeadTitleCue;
   sceneStartMs: number;
@@ -282,15 +305,19 @@ function computeCameraTransform(
 const BaseTalkingHeadLayer: React.FC<{
   videoSrc: string;
   scenes: HybridScene[];
-}> = ({ videoSrc, scenes }) => {
-  const frame = useCurrentFrame();
+  spanFrom: number;
+}> = ({ videoSrc, scenes, spanFrom }) => {
+  const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { scale, origin } = computeCameraTransform(scenes, frame, fps);
+  const globalFrame = spanFrom + localFrame;
+  const { scale, origin } = computeCameraTransform(scenes, globalFrame, fps);
 
   return (
     <AbsoluteFill style={{ scale: `${scale}`, transformOrigin: origin }}>
       <Video
         src={videoSrc}
+        muted
+        trimBefore={spanFrom}
         objectFit="cover"
         style={{ width: '100%', height: '100%' }}
       />
@@ -370,9 +397,10 @@ const TalkingHeadSceneOverlay: React.FC<{
 };
 
 export const HybridMotionComposition: React.FC<HybridMotionSpec> = (props) => {
-  const { fps } = useVideoConfig();
+  const { fps, durationInFrames: totalFrames } = useVideoConfig();
   const theme = getHybridTheme(props.theme, props.accentOverride);
   const backdropSpans = mergeExplainerBackdropSpans(props.scenes, fps);
+  const talkingSpans = mergeTalkingHeadSpans(props.scenes, fps, totalFrames);
 
   // Collect SFX trigger frames automatically from scene transitions + key beats
   const whooshFrames: number[] = [];
@@ -413,10 +441,22 @@ export const HybridMotionComposition: React.FC<HybridMotionSpec> = (props) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bgEdge, overflow: 'hidden' }}>
-      {/* Continuous Base Source Video + Continuous Clean Audio */}
-      {props.videoSrc && (
-        <BaseTalkingHeadLayer videoSrc={props.videoSrc} scenes={props.scenes} />
-      )}
+      {/* Continuous Clean Audio + Talking-Head Video Only When Visible */}
+      {props.videoSrc && <Audio src={props.videoSrc} />}
+      {props.videoSrc &&
+        talkingSpans.map((span, idx) => (
+          <Sequence
+            key={`base-video-${idx}`}
+            from={span.from}
+            durationInFrames={span.durationInFrames}
+          >
+            <BaseTalkingHeadLayer
+              videoSrc={props.videoSrc}
+              scenes={props.scenes}
+              spanFrom={span.from}
+            />
+          </Sequence>
+        ))}
 
       {/* Continuous Themed Backdrop for consecutive Explainer scenes (zero bleed) */}
       {backdropSpans.map((span, idx) => (
