@@ -629,6 +629,8 @@ def validate_and_clamp_spec(
         spec["sfxWhooshSrc"] = sfx_whoosh_src
     if sfx_pop_src:
         spec["sfxPopSrc"] = sfx_pop_src
+    if raw_plan.get("hideTalkingCaptions") is True:
+        spec["hideTalkingCaptions"] = True
     return spec
 
 

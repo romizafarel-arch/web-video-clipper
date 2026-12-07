@@ -204,5 +204,6 @@ export type HybridMotionSpec = {
   durationInFrames: number;
   theme: HybridThemeId;
   accentOverride?: string;
+  hideTalkingCaptions?: boolean;
   scenes: HybridScene[];
 };

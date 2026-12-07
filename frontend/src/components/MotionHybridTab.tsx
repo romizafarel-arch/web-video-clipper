@@ -139,8 +139,10 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   const [isPlanning, setIsPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
 
+  const hasBurnedSubtitles = clip.subtitle_style !== 'none';
   const [quality, setQuality] = useState<'fast' | 'final'>('fast');
   const [prepareHookMask, setPrepareHookMask] = useState(true);
+  const [showMotionCaptions, setShowMotionCaptions] = useState<boolean>(() => !hasBurnedSubtitles);
   const [renderJob, setRenderJob] = useState<MotionRenderJobStatus | null>(null);
   const [renderedOutput, setRenderedOutput] = useState<MotionRenderedOutput | null>(null);
   const [isPromoted, setIsPromoted] = useState(false);
@@ -228,6 +230,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
       .then((state) => {
         if (!alive) return;
         setSpec(state.spec);
+        setShowMotionCaptions(
+          state.spec ? !Boolean(state.spec.hideTalkingCaptions) : !hasBurnedSubtitles
+        );
         setRenderedOutput(state.rendered_output);
         setIsPromoted(state.is_promoted);
         setCanRevert(state.can_revert);
@@ -249,16 +254,20 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
     return () => {
       alive = false;
     };
-  }, [clip.session_folder, clip.clip_index, startPollingJob, stopPolling]);
+  }, [clip.session_folder, clip.clip_index, hasBurnedSubtitles, startPollingJob, stopPolling]);
 
-  // Build effective spec passed to both <Player> and backend renderer (filters disabled explainers)
+  // Build effective spec passed to both <Player> and backend renderer
   const effectiveSpec = useMemo<HybridMotionSpec | null>(() => {
     if (!spec) return null;
     const filteredScenes = spec.scenes.filter(
       (sc) => !(sc.kind === 'explainer' && disabledIds[sc.id])
     );
-    return { ...spec, scenes: filteredScenes };
-  }, [spec, disabledIds]);
+    return {
+      ...spec,
+      hideTalkingCaptions: !showMotionCaptions,
+      scenes: filteredScenes,
+    };
+  }, [spec, disabledIds, showMotionCaptions]);
 
   const canvasSize = useMemo(
     () => resolveCanvasSize(effectiveSpec?.aspectRatio || '9:16', 1),
@@ -672,6 +681,22 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                 className="h-4 w-4 rounded border-white/20 bg-[#0a0a0f] accent-violet-500"
               />
               <span>Aktifkan masking kepala hook (Text-Behind-Person, khusus 3–5 detik awal)</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={showMotionCaptions}
+                disabled={isRendering}
+                onChange={(e) => setShowMotionCaptions(e.target.checked)}
+                className="h-4 w-4 rounded border-white/20 bg-[#0a0a0f] accent-violet-500"
+              />
+              <span>
+                Tampilkan caption bawah Motion
+                {hasBurnedSubtitles && (
+                  <span className="ml-1 text-slate-400">(nonaktif default karena klip punya subtitle burned-in)</span>
+                )}
+              </span>
             </label>
 
             <div className="flex flex-wrap gap-2">

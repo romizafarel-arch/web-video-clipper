@@ -330,6 +330,7 @@ const TalkingHeadSceneOverlay: React.FC<{
   allScenes: HybridScene[];
   foregroundMaskVideoSrc?: string;
   foregroundMaskStartSec?: number;
+  hideCaptions?: boolean;
   durationInFrames: number;
   theme: HybridThemePalette;
 }> = ({
@@ -337,6 +338,7 @@ const TalkingHeadSceneOverlay: React.FC<{
   allScenes,
   foregroundMaskVideoSrc,
   foregroundMaskStartSec = 0,
+  hideCaptions = false,
   durationInFrames,
   theme,
 }) => {
@@ -387,11 +389,13 @@ const TalkingHeadSceneOverlay: React.FC<{
         }}
       />
 
-      <TalkingCaptionOverlay
-        captions={scene.captions}
-        sceneStartMs={scene.startMs}
-        theme={theme}
-      />
+      {!hideCaptions && (
+        <TalkingCaptionOverlay
+          captions={scene.captions}
+          sceneStartMs={scene.startMs}
+          theme={theme}
+        />
+      )}
     </>
   );
 };
@@ -418,9 +422,11 @@ export const HybridMotionComposition: React.FC<HybridMotionSpec> = (props) => {
       } else if (startF > 0) {
         whooshFrames.push(startF);
       }
-      for (const cap of scene.captions) {
-        if (cap.popSfx) {
-          popFrames.push(msToFrame(cap.highlightAtMs ?? cap.startMs, fps));
+      if (!props.hideTalkingCaptions) {
+        for (const cap of scene.captions) {
+          if (cap.popSfx) {
+            popFrames.push(msToFrame(cap.highlightAtMs ?? cap.startMs, fps));
+          }
         }
       }
     } else {
@@ -489,6 +495,7 @@ export const HybridMotionComposition: React.FC<HybridMotionSpec> = (props) => {
                 allScenes={props.scenes}
                 foregroundMaskVideoSrc={props.foregroundMaskVideoSrc}
                 foregroundMaskStartSec={props.foregroundMaskStartSec}
+                hideCaptions={props.hideTalkingCaptions}
                 durationInFrames={durationInFrames}
                 theme={theme}
               />

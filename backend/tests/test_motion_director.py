@@ -180,6 +180,7 @@ def test_motion_state_concurrency_cancel_and_promote_revert(tmp_path, monkeypatc
         "fps": 30,
         "durationInFrames": 360,
         "theme": "slate_crimson",
+        "hideTalkingCaptions": True,
         "scenes": [
             {
                 "kind": "talking_head",
@@ -218,6 +219,7 @@ def test_motion_state_concurrency_cancel_and_promote_revert(tmp_path, monkeypatc
     assert st_res.status_code == 200
     st_data = st_res.get_json()
     assert st_data["spec"]["foregroundMaskStartSec"] == 1.5
+    assert st_data["spec"]["hideTalkingCaptions"] is True
     assert st_data["spec"]["videoSrc"].startswith("/output/sess_motion_test/short_01.mp4")
     assert st_data["rendered_output"]["filename"] == "short_01_motion.mp4"
     assert st_data["is_promoted"] is False
