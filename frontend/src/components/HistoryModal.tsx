@@ -200,6 +200,7 @@ interface HistoryModalProps {
   onHistoryChange?: (totalCount: number) => void;
   onSelectClipForStudio?: (clip: HistoryShort, sessionShorts?: HistoryShort[]) => void;
   onResumeReview?: (folderName: string) => void;
+  onClipVideoUrlUpdated?: (sessionFolder: string, clipIndex: number, newWebUrl: string, sizeBytes?: number) => void;
 }
 
 export const HistoryModal: FC<HistoryModalProps> = ({
@@ -208,6 +209,7 @@ export const HistoryModal: FC<HistoryModalProps> = ({
   onHistoryChange,
   onSelectClipForStudio,
   onResumeReview,
+  onClipVideoUrlUpdated,
 }) => {
   const [sessions, setSessions] = useState<HistorySession[]>([]);
   const [pendingReviews, setPendingReviews] = useState<PendingReview[]>([]);
@@ -254,6 +256,24 @@ export const HistoryModal: FC<HistoryModalProps> = ({
       });
     }
 
+    void loadData();
+  };
+
+  const handleVideoUrlUpdated = (newWebUrl: string, sizeBytes?: number) => {
+    if (!editingClip) return;
+    const { session_folder, clip_index } = editingClip;
+    setEditingClip((prev) => (prev ? { ...prev, web_url: newWebUrl } : prev));
+    setPreviewClip((prev) => {
+      if (!prev) return prev;
+      const sameFolder = !prev.folder_name || prev.folder_name === session_folder;
+      const sameIdx =
+        prev.clip_index === clip_index ||
+        prev.filename === `short_${String(clip_index).padStart(2, '0')}.mp4`;
+      return sameFolder && sameIdx
+        ? { ...prev, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) }
+        : prev;
+    });
+    onClipVideoUrlUpdated?.(session_folder, clip_index, newWebUrl, sizeBytes);
     void loadData();
   };
 
@@ -657,7 +677,13 @@ export const HistoryModal: FC<HistoryModalProps> = ({
                     src={previewClip.web_url}
                   >
                     {previewClip.vtt_url && (
-                      <track src={previewClip.vtt_url} kind="subtitles" srcLang="id" label="Subtitles" default />
+                      <track
+                        src={previewClip.vtt_url}
+                        kind="subtitles"
+                        srcLang="id"
+                        label="Subtitles"
+                        default={previewClip.subtitle_style === 'none'}
+                      />
                     )}
                     Browser Anda tidak mendukung pemutaran video.
                   </video>
@@ -702,6 +728,7 @@ export const HistoryModal: FC<HistoryModalProps> = ({
           onClose={() => setEditingClip(null)}
           clip={editingClip}
           onClipSaved={handleClipSaved}
+          onVideoUrlUpdated={handleVideoUrlUpdated}
         />
       )}
     </>

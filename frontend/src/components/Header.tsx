@@ -147,7 +147,7 @@ export const Header: FC<HeaderProps> = ({
           </Button>
 
           <a
-            href="/"
+            href="/classic"
             className="min-h-[44px] hidden md:inline-flex items-center px-3 text-xs sm:text-sm font-medium text-zinc-400 hover:text-zinc-200 transition-colors underline decoration-dotted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-xl"
             title="Buka interface klasik Flask jika perlu"
           >

@@ -382,17 +382,17 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   const currentDuration = Math.max(0, endTime - startTime);
   const isValidTiming = endTime > startTime && currentDuration >= 0.5;
 
+  const hasSubtitleStyleChanges =
+    burnSubtitles !== initial.burnSubtitles ||
+    subtitleStyle !== initial.subtitleStyle ||
+    fontFamily !== initial.fontFamily;
+  const hasSubtitleTextChanges = serializeCues(cues) !== cuesBaseline;
+
   const changes: string[] = [];
   if (startTime !== initial.startTime || endTime !== initial.endTime) changes.push('Trim');
   if (cutRanges.length > 0) changes.push(`Potong transkrip (${cutRanges.length})`);
-  if (
-    burnSubtitles !== initial.burnSubtitles ||
-    subtitleStyle !== initial.subtitleStyle ||
-    fontFamily !== initial.fontFamily
-  ) {
-    changes.push('Gaya subtitle');
-  }
-  if (serializeCues(cues) !== cuesBaseline) changes.push('Teks subtitle');
+  if (hasSubtitleStyleChanges) changes.push('Gaya subtitle');
+  if (hasSubtitleTextChanges) changes.push('Teks subtitle');
   if (
     aspectRatio !== initial.aspectRatio ||
     framingMode !== initial.framingMode ||
@@ -404,6 +404,10 @@ export const ClipEditor: FC<ClipEditorProps> = ({
   if (title !== initial.title) changes.push('Judul');
 
   const changeCount = changes.length;
+  const showLiveSubtitleOverlay =
+    burnSubtitles &&
+    subtitleStyle !== 'none' &&
+    (!initial.burnSubtitles || hasSubtitleStyleChanges || hasSubtitleTextChanges);
   useEffect(() => {
     onDirtyChange?.(changeCount);
   }, [changeCount, onDirtyChange]);
@@ -441,9 +445,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
             onLoadedMetadata={handleLoadedMetadata}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
-          >
-            {clip.vtt_url && <track src={clip.vtt_url} kind="subtitles" srcLang="id" label="Subtitles" default />}
-          </video>
+          />
 
           <button
             type="button"
@@ -462,7 +464,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
             {formatTimeDisplay(currentTime)} / {formatTimeDisplay(videoDuration)}
           </div>
 
-          {burnSubtitles && subtitleStyle !== 'none' && (
+          {showLiveSubtitleOverlay && (
             <LiveSubtitleOverlay
               style={subtitleStyle}
               fontFamily={fontFamily}
@@ -576,8 +578,18 @@ export const ClipEditor: FC<ClipEditorProps> = ({
           aria-selected={activeTab === t.id}
           aria-controls={`clip-panel-${t.id}`}
           onClick={() => {
+            if (t.id === 'motion') {
+              setMotionTabMounted(true);
+              if (playRangeTimerRef.current) {
+                window.clearTimeout(playRangeTimerRef.current);
+                playRangeTimerRef.current = null;
+              }
+              if (videoRef.current && !videoRef.current.paused) {
+                videoRef.current.pause();
+                setIsPlaying(false);
+              }
+            }
             setActiveTab(t.id);
-            if (t.id === 'motion') setMotionTabMounted(true);
           }}
           className={`min-h-[44px] rounded-lg px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             activeTab === t.id
@@ -1004,6 +1016,7 @@ export const ClipEditor: FC<ClipEditorProps> = ({
         >
           <MotionHybridTab
             clip={clip}
+            isActive={activeTab === 'motion'}
             onVideoUrlUpdated={(newUrl, sizeBytes) => {
               setBgmPreviewOverride({ baseUrl: clip.web_url, url: newUrl });
               if (videoRef.current) {
@@ -1041,7 +1054,10 @@ export const ClipEditor: FC<ClipEditorProps> = ({
     </div>
   );
 
-  const renderBar = (
+  const isMainRenderTab =
+    activeTab === 'trim' || activeTab === 'subtitle' || activeTab === 'framing' || activeTab === 'export';
+
+  const renderBar = isMainRenderTab ? (
     <div className="space-y-2 border-t border-white/10 bg-[#0c0c14]/95 px-4 py-3 backdrop-blur-md">
       {renderError && (
         <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
@@ -1092,7 +1108,21 @@ export const ClipEditor: FC<ClipEditorProps> = ({
         </div>
       </div>
     </div>
-  );
+  ) : changeCount > 0 ? (
+    <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/10 bg-[#0c0c14]/95 px-4 py-3 backdrop-blur-md">
+      <span className="flex items-center gap-2 text-xs text-amber-200">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
+        {changeCount} perubahan Trim/Subtitle/Framing belum dirender.
+      </span>
+      <button
+        type="button"
+        onClick={() => setActiveTab('export')}
+        className={SECONDARY_BTN}
+      >
+        Ke tab Ekspor
+      </button>
+    </div>
+  ) : null;
 
   const inspectorBody = (
     <div className="space-y-5 p-4">

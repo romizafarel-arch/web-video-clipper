@@ -279,6 +279,7 @@ def test_motion_state_concurrency_cancel_and_promote_revert(tmp_path, monkeypatc
     prom_data = prom_res.get_json()
     assert prom_data["is_promoted"] is True
     assert prom_data["can_revert"] is True
+    assert "/_motion/base/short_01.mp4" in prom_data["motion_source_url"]
     assert clip_mp4.read_bytes() == b"MOTION_RENDERED_MP4_BYTES"
     assert (motion_dir / "base" / "short_01.mp4").read_bytes() == b"ORIGINAL_MP4_BYTES_123456"
 
@@ -300,5 +301,14 @@ def test_motion_state_concurrency_cancel_and_promote_revert(tmp_path, monkeypatc
     rev_data = rev_res.get_json()
     assert rev_data["is_promoted"] is False
     assert rev_data["can_revert"] is False
+    assert "/output/sess_motion_test/short_01.mp4" in rev_data["motion_source_url"]
     assert clip_mp4.read_bytes() == b"ORIGINAL_MP4_BYTES_123456"
     assert not (motion_dir / "base" / "short_01.mp4").exists()
+
+    # 5. Re-saving spec newer than rendered MP4 marks rendered_output as stale
+    import os
+    spec_path = motion_dir / "short_01_motion_spec.json"
+    future_ns = motion_mp4.stat().st_mtime_ns + 5_000_000_000
+    os.utime(spec_path, ns=(future_ns, future_ns))
+    st_stale = client.get("/api/clips/motion/state?session_folder=sess_motion_test&clip_index=1").get_json()
+    assert st_stale["rendered_output"]["is_stale"] is True

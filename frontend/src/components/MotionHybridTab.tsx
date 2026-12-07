@@ -39,6 +39,7 @@ import {
 
 export interface MotionHybridTabProps {
   clip: EditableClip;
+  isActive?: boolean;
   onVideoUrlUpdated?: (newWebUrl: string, sizeBytes?: number) => void;
 }
 
@@ -80,6 +81,14 @@ function Field({
 
 function formatRange(startMs: number, endMs: number): string {
   return `${(startMs / 1000).toFixed(1)}s – ${(endMs / 1000).toFixed(1)}s`;
+}
+
+function specContentSignature(spec: HybridMotionSpec | null): string {
+  if (!spec) return '';
+  const { videoSrc: _videoSrc, foregroundMaskVideoSrc: _maskSrc, ...rest } = spec;
+  void _videoSrc;
+  void _maskSrc;
+  return JSON.stringify(rest);
 }
 
 function getExplainerHeadline(scene: Extract<HybridScene, { kind: 'explainer' }>): {
@@ -154,7 +163,11 @@ function updateExplainerHeadline(
   }
 }
 
-export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpdated }) => {
+export const MotionHybridTab: FC<MotionHybridTabProps> = ({
+  clip,
+  isActive = true,
+  onVideoUrlUpdated,
+}) => {
   const [planMeta, setPlanMeta] = useState<Omit<MotionPlanResponse, 'spec'> | null>(null);
   const [spec, setSpec] = useState<HybridMotionSpec | null>(null);
   const [disabledIds, setDisabledIds] = useState<Record<string, boolean>>({});
@@ -170,12 +183,14 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   const [showMotionCaptions, setShowMotionCaptions] = useState<boolean>(() => !hasBurnedSubtitles);
   const [renderJob, setRenderJob] = useState<MotionRenderJobStatus | null>(null);
   const [renderedOutput, setRenderedOutput] = useState<MotionRenderedOutput | null>(null);
+  const [renderedSpecSig, setRenderedSpecSig] = useState<string | null>(null);
   const [isPromoted, setIsPromoted] = useState(false);
   const [canRevert, setCanRevert] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
   const playerRef = useRef<PlayerRef | null>(null);
+  const pendingRenderSigRef = useRef<string | null>(null);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -214,6 +229,9 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                 size_bytes: st.size_bytes ?? 0,
                 is_stale: false,
               });
+              if (pendingRenderSigRef.current !== null) {
+                setRenderedSpecSig(pendingRenderSigRef.current);
+              }
               toast.success('Render Motion Hybrid selesai! Klik "Jadikan Klip Utama" agar tersimpan di Riwayat & Publish.');
             } else if (st.status === 'failed') {
               toast.error(st.error || 'Render Motion Hybrid gagal.');
@@ -242,6 +260,12 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   }, [stopPolling]);
 
   useEffect(() => {
+    if (!isActive) {
+      playerRef.current?.pause();
+    }
+  }, [isActive]);
+
+  useEffect(() => {
     const folder = clip.session_folder;
     const clipIndex = clip.clip_index;
     if (!folder) return;
@@ -254,13 +278,23 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
         if (!alive) return;
         setPlanError(null);
         setDisabledIds({});
-        setSpec(state.spec);
-        setShowMotionCaptions(
+        const resolvedShowCaptions =
           state.spec?.hideTalkingCaptions !== undefined
             ? !state.spec.hideTalkingCaptions
-            : !hasBurnedSubtitles
-        );
+            : !hasBurnedSubtitles;
+        setSpec(state.spec);
+        setShowMotionCaptions(resolvedShowCaptions);
         setRenderedOutput(state.rendered_output);
+        if (state.rendered_output && !state.rendered_output.is_stale && state.spec) {
+          setRenderedSpecSig(
+            specContentSignature({
+              ...state.spec,
+              hideTalkingCaptions: !resolvedShowCaptions,
+            })
+          );
+        } else {
+          setRenderedSpecSig(null);
+        }
         setIsPromoted(state.is_promoted);
         setCanRevert(state.can_revert);
         if (state.active_job) {
@@ -324,6 +358,7 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
           : !hasBurnedSubtitles
       );
       setDisabledIds({});
+      setRenderedSpecSig(null);
       setPlanMeta({
         plan_source: res.plan_source,
         footage_tone: res.footage_tone,
@@ -414,6 +449,7 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
     stopPolling();
     setPlanError(null);
     setIsCancelling(false);
+    pendingRenderSigRef.current = specContentSignature(effectiveSpec);
 
     try {
       const started = await startClipMotionRender({
@@ -475,6 +511,10 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
       });
       setIsPromoted(res.is_promoted);
       setCanRevert(res.can_revert);
+      if (res.motion_source_url) {
+        const nextSource = res.motion_source_url;
+        setSpec((prev) => (prev ? { ...prev, videoSrc: nextSource } : prev));
+      }
       onVideoUrlUpdated?.(res.web_url, res.size_bytes);
       toast.success(
         revert
@@ -490,6 +530,14 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
   };
 
   const isRendering = renderJob?.status === 'queued' || renderJob?.status === 'running';
+  const currentSpecSig = useMemo(() => specContentSignature(effectiveSpec), [effectiveSpec]);
+  const isSpecModifiedSinceRender = Boolean(
+    renderedOutput &&
+      !renderedOutput.is_stale &&
+      effectiveSpec &&
+      (renderedSpecSig === null || currentSpecSig !== renderedSpecSig)
+  );
+  const isOutputStale = Boolean(renderedOutput && (renderedOutput.is_stale || isSpecModifiedSinceRender));
 
   return (
     <div className="space-y-5">
@@ -1122,9 +1170,11 @@ export const MotionHybridTab: FC<MotionHybridTabProps> = ({ clip, onVideoUrlUpda
                   )}
                 </div>
 
-                {renderedOutput.is_stale && (
-                  <p className="text-xs text-amber-300">
-                    Klip dasar sudah diubah setelah render terakhir. Disarankan render ulang sebelum promosi.
+                {isOutputStale && (
+                  <p role="status" className="text-xs text-amber-200">
+                    {renderedOutput.is_stale
+                      ? 'Klip dasar atau rencana motion berubah setelah render terakhir. Render ulang dulu sebelum promosi.'
+                      : 'Editan tema, teks, scene, atau caption belum masuk ke MP4 ini. Render ulang dulu sebelum promosi.'}
                   </p>
                 )}
 

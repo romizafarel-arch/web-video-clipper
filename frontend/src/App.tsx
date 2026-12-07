@@ -369,27 +369,37 @@ export function App() {
   };
 
   const handleClipVideoUrlUpdated = useCallback(
-    (_sessionFolder: string, clipIndex: number, newWebUrl: string, sizeBytes?: number) => {
+    (sessionFolder: string, clipIndex: number, newWebUrl: string, sizeBytes?: number) => {
       const targetFilename = `short_${String(clipIndex).padStart(2, '0')}.mp4`;
+      const matchesClip = (c: GeneratedShort | HistoryShort, idx?: number, fallbackFolder?: string) => {
+        const folder = ('folder_name' in c && c.folder_name) || fallbackFolder || '';
+        if (sessionFolder && folder && folder !== sessionFolder) return false;
+        return (
+          c.filename === targetFilename ||
+          c.clip_index === clipIndex ||
+          (typeof idx === 'number' && idx + 1 === clipIndex)
+        );
+      };
+
       setJobResult((prev) => {
         if (!prev?.shorts) return prev;
+        if (sessionFolder && prev.session_folder && prev.session_folder !== sessionFolder) return prev;
         return {
           ...prev,
           shorts: prev.shorts.map((s, idx) =>
-            s.filename === targetFilename || s.clip_index === clipIndex || idx + 1 === clipIndex
-              ? { ...s, web_url: newWebUrl }
-              : s
+            matchesClip(s, idx, prev.session_folder) ? { ...s, web_url: newWebUrl } : s
           ),
         };
       });
       setSelectedClip((prev) => {
         if (!prev) return prev;
-        const matches = prev.filename === targetFilename || prev.clip_index === clipIndex;
-        return matches ? { ...prev, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) } : prev;
+        return matchesClip(prev)
+          ? { ...prev, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) }
+          : prev;
       });
       setActiveClipList((prev) =>
         prev.map((c) =>
-          c.filename === targetFilename || c.clip_index === clipIndex
+          matchesClip(c)
             ? { ...c, web_url: newWebUrl, ...(sizeBytes ? { size_bytes: sizeBytes } : {}) }
             : c
         )
@@ -606,6 +616,7 @@ export function App() {
             isOpen={isHistoryOpen}
             onClose={() => setIsHistoryOpen(false)}
             onHistoryChange={(newCount) => setHistoryCount(newCount)}
+            onClipVideoUrlUpdated={handleClipVideoUrlUpdated}
             onResumeReview={(folder) => {
               setIsHistoryOpen(false);
               void openReview(folder);

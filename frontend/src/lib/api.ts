@@ -902,6 +902,7 @@ export interface MotionPromoteResponse {
   size_bytes: number;
   is_promoted: boolean;
   can_revert: boolean;
+  motion_source_url?: string;
 }
 
 export async function fetchClipMotionState(

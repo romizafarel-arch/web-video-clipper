@@ -4577,11 +4577,12 @@ def api_motion_state():
     if out_mp4.is_file() and out_mp4.stat().st_size > 0:
         out_st = out_mp4.stat()
         src_st = src_video.stat()
+        spec_newer = spec_file.is_file() and out_st.st_mtime_ns < spec_file.stat().st_mtime_ns
         rendered_output = {
             "url": f"/output/{session_folder}/{out_name}?v={int(out_st.st_mtime)}",
             "filename": out_name,
             "size_bytes": out_st.st_size,
-            "is_stale": out_st.st_mtime_ns < src_st.st_mtime_ns,
+            "is_stale": (out_st.st_mtime_ns < src_st.st_mtime_ns) or spec_newer,
         }
 
     active_job: Optional[Dict[str, Any]] = None
@@ -5058,6 +5059,7 @@ def api_motion_promote():
             base_backup.unlink(missing_ok=True)
         nobgm_backup = target_dir / f".nobgm_short_{clip_index:02d}.mp4"
         nobgm_backup.unlink(missing_ok=True)
+        _, motion_source_url, _ = _motion_source_video(session_folder, video_path)
 
         return jsonify({
             "success": True,
@@ -5066,6 +5068,7 @@ def api_motion_promote():
             "size_bytes": video_path.stat().st_size,
             "is_promoted": new_promoted_flag,
             "can_revert": base_backup.is_file(),
+            "motion_source_url": motion_source_url,
         })
     except Exception as exc:
         return jsonify({"error": f"Gagal memperbarui klip utama: {exc}"}), 500
